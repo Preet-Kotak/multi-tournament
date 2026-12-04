@@ -1,0 +1,1437 @@
+"""
+Team Management Cog
+
+Handles team creation, management, roster updates, and approvals.
+Tournament admin commands.
+"""
+
+import discord
+from discord.ext import commands
+from discord import app_commands
+import logging
+from typing import Optional
+
+from bot.db import get_pool, is_tournament_admin, is_super_admin
+from bot.utils import (
+    get_tournament_or_raise,
+    get_active_tournament_or_raise,
+    tournament_name_autocomplete,
+    team_name_autocomplete,
+)
+from bot.utils.discord_helpers import fetch_player_link
+from bot.utils.text_formatting import to_sans_serif_bold, to_bold_serif
+from bot.services.cloudinary_service import upload_image_to_cloudinary
+import aiohttp
+import tempfile
+import os
+
+log = logging.getLogger(__name__)
+
+
+class ApproveTeamView(discord.ui.View):
+    """Button view for approving teams."""
+    
+    def __init__(self, bot: commands.Bot, team_id: int, tournament_id: int, guild: discord.Guild):
+        super().__init__(timeout=None)
+        self.bot = bot
+        self.team_id = team_id
+        self.tournament_id = tournament_id
+        self.guild = guild
+    
+    @discord.ui.button(label="✅ Approve Team", style=discord.ButtonStyle.green)
+    async def approve_button(self, interaction: discord.Interaction, button: discord.ui.Button):
+        """Approve team and create Discord channel."""
+        
+        await interaction.response.defer(ephemeral=True)
+        
+        try:
+            pool = get_pool()
+            
+            # Get team info
+            async with pool.acquire() as conn:
+                team = await conn.fetchrow(
+                    "SELECT name, is_approved FROM teams WHERE id = $1",
+                    self.team_id
+                )
+                
+                if not team:
+                    await interaction.followup.send("❌ Team not found", ephemeral=True)
+                    return
+                
+                if team['is_approved']:
+                    await interaction.followup.send("⚠️ Team is already approved", ephemeral=True)
+                    return
+            
+            # Get tournament info
+            tournament_data = await get_pool().fetchrow(
+                "SELECT initials FROM tournaments WHERE id = $1",
+                self.tournament_id
+            )
+            
+            # Approve team
+            async with pool.acquire() as conn:
+                await conn.execute(
+                    "UPDATE teams SET is_approved = TRUE WHERE id = $1",
+                    self.team_id
+                )
+            
+            # Get teams category
+            settings = await pool.fetchrow(
+                "SELECT teams_category_id FROM tournament_settings WHERE tournament_id = $1",
+                self.tournament_id
+            )
+            
+            if settings and settings['teams_category_id']:
+                teams_category = self.bot.get_channel(settings['teams_category_id'])
+                
+                if teams_category:
+                    # Create team channel: {team-name}-{initials} in bold serif
+                    raw_name = f"{team['name'].replace(' ', '-')}-{tournament_data['initials']}"
+                    team_channel_name = to_bold_serif(raw_name)
+                    if len(team_channel_name) > 100:
+                        team_channel_name = team_channel_name[:100]
+                    
+                    team_channel = await self.guild.create_text_channel(
+                        name=team_channel_name,
+                        category=teams_category,
+                        reason=f"Team channel for {team['name']}"
+                    )
+                    
+                    formatted_team_name = to_sans_serif_bold(team['name'])
+                    embed = discord.Embed(
+                        title=f"👋 Welcome {formatted_team_name}!",
+                        description="hi",
+                        color=discord.Color.green()
+                    )
+                    
+                    await team_channel.send(embed=embed)
+                    
+                    log.info(f"✅ Approved team {team['name']} and created channel")
+            
+            await interaction.followup.send(f"✅ Team **{team['name']}** approved and channel created!", ephemeral=True)
+            
+            # Update the original message to remove button
+            if interaction.message:
+                await interaction.message.edit(view=None)
+        
+        except Exception as e:
+            log.error(f"❌ Error approving team: {e}")
+            await interaction.followup.send(f"❌ Error: {str(e)}", ephemeral=True)
+
+
+class TeamCog(commands.Cog):
+    """Team management commands for tournament admins."""
+    
+    def __init__(self, bot: commands.Bot):
+        self.bot = bot
+    
+    # ═════════════════════════════════════════════════════════════════════════
+    # /team-create
+    # ═════════════════════════════════════════════════════════════════════════
+    
+    @app_commands.command(name="team-create", description="Create a new team (Tournament Admin only)")
+    @app_commands.describe(
+        name="Team name",
+        leader="Team leader (Discord user)",
+        member1="Team member 1 (optional)",
+        member2="Team member 2 (optional)",
+        member3="Team member 3 (optional)",
+        member4="Team member 4 (optional)",
+        tournament="Tournament name or initials (defaults to active)",
+        empirical="Show user in response? (true=hidden, false=visible)"
+    )
+    @app_commands.autocomplete(tournament=tournament_name_autocomplete)
+    async def team_create(
+        self,
+        interaction: discord.Interaction,
+        name: str,
+        leader: discord.User,
+        member1: Optional[discord.User] = None,
+        member2: Optional[discord.User] = None,
+        member3: Optional[discord.User] = None,
+        member4: Optional[discord.User] = None,
+        tournament: Optional[str] = None,
+        empirical: Optional[bool] = True
+    ):
+        """Create a new team for a tournament."""
+        
+        await interaction.response.defer(ephemeral=True)
+        
+        try:
+            # Get tournament
+            if tournament:
+                tournament_data = await get_tournament_or_raise(tournament, interaction.guild.id)
+            else:
+                tournament_data = await get_active_tournament_or_raise(interaction.guild.id)
+            
+            tournament_id = tournament_data['id']
+            
+            # Check if user is tournament admin or super admin
+            is_admin = await is_tournament_admin(interaction.user.id, tournament_id) or await is_super_admin(interaction.user.id)
+            if not is_admin:
+                await interaction.followup.send(
+                    embed=discord.Embed(
+                        title="❌ Permission Denied",
+                        description="Only tournament admins can create teams.",
+                        color=discord.Color.red()
+                    ),
+                    ephemeral=True
+                )
+                return
+            
+            pool = get_pool()
+            
+            # Build member list from provided optional members
+            optional_members = [m for m in [member1, member2, member3, member4] if m is not None]
+            all_members = [leader] + optional_members
+            member_ids = [m.id for m in all_members]
+            team_size = len(all_members)
+            
+            # Check for duplicate members
+            if len(member_ids) != len(set(member_ids)):
+                await interaction.followup.send(
+                    embed=discord.Embed(
+                        title="❌ Duplicate Members",
+                        description="The same user cannot appear more than once in the roster.",
+                        color=discord.Color.red()
+                    ),
+                    ephemeral=True
+                )
+                return
+            
+            # Get tournament min/max settings
+            async with pool.acquire() as conn:
+                ts = await conn.fetchrow(
+                    "SELECT min_team_members, max_team_members FROM tournament_settings WHERE tournament_id = $1",
+                    tournament_id
+                )
+            
+            min_req = ts['min_team_members'] if ts and ts['min_team_members'] is not None else 1
+            max_req = ts['max_team_members'] if ts and ts['max_team_members'] is not None else 100
+            
+            # Validate team size against tournament config
+            if team_size < min_req or team_size > max_req:
+                if min_req == max_req:
+                    size_msg = f"This tournament requires exactly **{min_req}** members per team. You provided **{team_size}**."
+                else:
+                    size_msg = f"This tournament requires between **{min_req}** and **{max_req}** members per team. You provided **{team_size}**."
+                
+                await interaction.followup.send(
+                    embed=discord.Embed(
+                        title="❌ Invalid Team Size",
+                        description=size_msg,
+                        color=discord.Color.red()
+                    ),
+                    ephemeral=True
+                )
+                return
+            
+            # Check if any member is already in another team in this tournament
+            async with pool.acquire() as conn:
+                for m in all_members:
+                    existing_team = await conn.fetchval(
+                        """
+                        SELECT t.name FROM teams t
+                        JOIN team_members tm ON t.id = tm.team_id
+                        WHERE t.tournament_id = $1 AND tm.user_id = $2
+                        """,
+                        tournament_id, m.id
+                    )
+                    if existing_team:
+                        await interaction.followup.send(
+                            embed=discord.Embed(
+                                title="❌ Member Already Registered",
+                                description=f"{m.mention} is already in team **{existing_team}** in this tournament.",
+                                color=discord.Color.red()
+                            ),
+                            ephemeral=True
+                        )
+                        return
+            
+            # Check if team name already exists in this tournament
+            async with pool.acquire() as conn:
+                existing = await conn.fetchval(
+                    "SELECT id FROM teams WHERE name = $1 AND tournament_id = $2",
+                    name, tournament_id
+                )
+                if existing:
+                    await interaction.followup.send(
+                        embed=discord.Embed(
+                            title="❌ Team Already Exists",
+                            description=f"A team named **{name}** already exists in this tournament.",
+                            color=discord.Color.red()
+                        ),
+                        ephemeral=True
+                    )
+                    return
+                
+                # Create team
+                team_id = await conn.fetchval(
+                    """
+                    INSERT INTO teams (name, tournament_id, is_approved)
+                    VALUES ($1, $2, FALSE)
+                    RETURNING id
+                    """,
+                    name, tournament_id
+                )
+                log.info(f"✅ Created team: {name} (ID: {team_id}) for tournament {tournament_data['name']}")
+            
+            # Insert roster members
+            async with pool.acquire() as conn:
+                await conn.execute(
+                    "INSERT INTO team_members (team_id, user_id, role) VALUES ($1, $2, 'leader')",
+                    team_id, leader.id
+                )
+                for m in optional_members:
+                    await conn.execute(
+                        "INSERT INTO team_members (team_id, user_id, role) VALUES ($1, $2, 'member')",
+                        team_id, m.id
+                    )
+            
+            # Build roster text for embeds
+            leader_link = await fetch_player_link(self.bot, leader.id, interaction.guild)
+            roster_text = f"👑 Leader: {leader_link}\n"
+            for i, m in enumerate(optional_members, 1):
+                m_link = await fetch_player_link(self.bot, m.id, interaction.guild)
+                roster_text += f"👤 Member {i}: {m_link}\n"
+            
+            # Post to admin-log with approve button
+            async with pool.acquire() as conn:
+                log_settings = await conn.fetchrow(
+                    "SELECT admin_log_channel_id FROM tournament_settings WHERE tournament_id = $1",
+                    tournament_id
+                )
+            
+            if log_settings and log_settings['admin_log_channel_id']:
+                channel = self.bot.get_channel(log_settings['admin_log_channel_id'])
+                if channel:
+                    log_embed = discord.Embed(
+                        title=f"🆕 New Team: {to_sans_serif_bold(name)}",
+                        color=discord.Color.blue()
+                    )
+                    log_embed.add_field(name="Team ID", value=str(team_id), inline=True)
+                    log_embed.add_field(name="Size", value=str(team_size), inline=True)
+                    log_embed.add_field(name="Roster", value=roster_text, inline=False)
+                    log_embed.add_field(name="Status", value="⏳ Pending Approval", inline=False)
+                    creator_link = await fetch_player_link(self.bot, interaction.user.id, interaction.guild)
+                    log_embed.add_field(name="Created By", value=creator_link, inline=False)
+                    
+                    view = ApproveTeamView(self.bot, team_id, tournament_id, interaction.guild)
+                    try:
+                        await channel.send(embed=log_embed, view=view)
+                    except Exception as e:
+                        log.warning(f"Could not post to admin-log: {e}")
+            
+            # Response embed
+            embed = discord.Embed(
+                title="✅ Team Created",
+                description=f"Team **{to_sans_serif_bold(name)}** has been created and is pending approval.",
+                color=discord.Color.green()
+            )
+            embed.add_field(name="Team Name", value=to_sans_serif_bold(name), inline=True)
+            embed.add_field(name="Team ID", value=str(team_id), inline=True)
+            embed.add_field(name="Tournament", value=tournament_data['name'], inline=True)
+            embed.add_field(name="Members", value=str(team_size), inline=True)
+            embed.add_field(name="Roster", value=roster_text, inline=False)
+            
+            if not empirical:
+                creator_link = await fetch_player_link(self.bot, interaction.user.id, interaction.guild)
+                embed.add_field(name="Created By", value=creator_link, inline=False)
+            
+            await interaction.followup.send(embed=embed, ephemeral=True)
+            
+        except Exception as e:
+            log.error(f"❌ Error creating team: {e}")
+            await interaction.followup.send(
+                embed=discord.Embed(
+                    title="❌ Error",
+                    description=str(e),
+                    color=discord.Color.red()
+                ),
+                ephemeral=True
+            )
+    
+    # ═════════════════════════════════════════════════════════════════════════
+    # /team-list
+    # ═════════════════════════════════════════════════════════════════════════
+    
+    @app_commands.command(name="team-list", description="List all teams in tournament")
+    @app_commands.describe(
+        tournament="Tournament name or initials (defaults to active)",
+        status="Filter by status (all/pending/approved)",
+        empirical="Show user in response? (true=hidden, false=visible)"
+    )
+    @app_commands.autocomplete(tournament=tournament_name_autocomplete)
+    @app_commands.choices(status=[
+        app_commands.Choice(name="all", value="all"),
+        app_commands.Choice(name="pending", value="pending"),
+        app_commands.Choice(name="approved", value="approved"),
+    ])
+    async def team_list(
+        self,
+        interaction: discord.Interaction,
+        tournament: Optional[str] = None,
+        status: Optional[str] = "all",
+        empirical: Optional[bool] = True
+    ):
+        """List teams in a tournament."""
+        
+        await interaction.response.defer(ephemeral=True)
+        
+        try:
+            # Get tournament
+            if tournament:
+                tournament_data = await get_tournament_or_raise(tournament, interaction.guild.id)
+            else:
+                tournament_data = await get_active_tournament_or_raise(interaction.guild.id)
+            
+            tournament_id = tournament_data['id']
+            
+            pool = get_pool()
+            
+            # Get teams
+            if status == "all":
+                async with pool.acquire() as conn:
+                    teams = await conn.fetch(
+                        "SELECT id, name, is_approved FROM teams WHERE tournament_id = $1 ORDER BY name",
+                        tournament_id
+                    )
+            elif status == "pending":
+                async with pool.acquire() as conn:
+                    teams = await conn.fetch(
+                        "SELECT id, name, is_approved FROM teams WHERE tournament_id = $1 AND is_approved = FALSE ORDER BY name",
+                        tournament_id
+                    )
+            else:  # approved
+                async with pool.acquire() as conn:
+                    teams = await conn.fetch(
+                        "SELECT id, name, is_approved FROM teams WHERE tournament_id = $1 AND is_approved = TRUE ORDER BY name",
+                        tournament_id
+                    )
+            
+            if not teams:
+                await interaction.followup.send(
+                    embed=discord.Embed(
+                        title="📋 Teams",
+                        description=f"No teams found in {tournament_data['name']}.",
+                        color=discord.Color.blurple()
+                    ),
+                    ephemeral=True
+                )
+                return
+            
+            embed = discord.Embed(
+                title=f"🏆 Teams in {tournament_data['name']}",
+                description=f"Total: {len(teams)} team(s)",
+                color=discord.Color.blurple()
+            )
+            
+            for team in teams:
+                status_emoji = "✅" if team['is_approved'] else "⏳"
+                embed.add_field(
+                    name=f"{status_emoji} {team['name']}",
+                    value=f"ID: {team['id']}",
+                    inline=False
+                )
+            
+            if not empirical:
+                requester_link = await fetch_player_link(self.bot, interaction.user.id, interaction.guild)
+                embed.add_field(name="Requested By", value=requester_link, inline=False)
+            
+            await interaction.followup.send(embed=embed, ephemeral=True)
+            
+        except Exception as e:
+            log.error(f"❌ Error listing teams: {e}")
+            await interaction.followup.send(
+                embed=discord.Embed(
+                    title="❌ Error",
+                    description=str(e),
+                    color=discord.Color.red()
+                ),
+                ephemeral=True
+            )
+    
+    # ═════════════════════════════════════════════════════════════════════════
+    # /team-approve
+    # ═════════════════════════════════════════════════════════════════════════
+    
+    @app_commands.command(name="team-approve", description="Approve a team (Tournament Admin only)")
+    @app_commands.describe(
+        team_name="Team name",
+        tournament="Tournament name or initials (defaults to active)",
+        empirical="Show user in response? (true=hidden, false=visible)"
+    )
+    @app_commands.autocomplete(tournament=tournament_name_autocomplete)
+    @app_commands.autocomplete(team_name=team_name_autocomplete)
+    async def team_approve(
+        self,
+        interaction: discord.Interaction,
+        team_name: str,
+        tournament: Optional[str] = None,
+        empirical: Optional[bool] = True
+    ):
+        """Approve a team for participation."""
+        
+        await interaction.response.defer(ephemeral=True)
+        
+        try:
+            # Get tournament
+            if tournament:
+                tournament_data = await get_tournament_or_raise(tournament, interaction.guild.id)
+            else:
+                tournament_data = await get_active_tournament_or_raise(interaction.guild.id)
+            
+            tournament_id = tournament_data['id']
+            
+            # Check if user is tournament admin or super admin
+            is_admin = await is_tournament_admin(interaction.user.id, tournament_id) or await is_super_admin(interaction.user.id)
+            if not is_admin:
+                await interaction.followup.send(
+                    embed=discord.Embed(
+                        title="❌ Permission Denied",
+                        description="Only tournament admins can approve teams.",
+                        color=discord.Color.red()
+                    ),
+                    ephemeral=True
+                )
+                return
+            
+            pool = get_pool()
+            
+            async with pool.acquire() as conn:
+                team = await conn.fetchrow(
+                    "SELECT id, name, is_approved FROM teams WHERE name = $1 AND tournament_id = $2",
+                    team_name, tournament_id
+                )
+                
+                if not team:
+                    await interaction.followup.send(
+                        embed=discord.Embed(
+                            title="❌ Team Not Found",
+                            description=f"Team '{team_name}' not found in this tournament.",
+                            color=discord.Color.red()
+                        ),
+                        ephemeral=True
+                    )
+                    return
+                
+                if team['is_approved']:
+                    await interaction.followup.send(
+                        embed=discord.Embed(
+                            title="⚠️ Already Approved",
+                            description=f"Team '{team_name}' is already approved.",
+                            color=discord.Color.orange()
+                        ),
+                        ephemeral=True
+                    )
+                    return
+                
+                # Approve team
+                await conn.execute(
+                    "UPDATE teams SET is_approved = TRUE WHERE id = $1",
+                    team['id']
+                )
+                
+                log.info(f"✅ Approved team: {team_name} (ID: {team['id']})")
+            
+            # Get tournament info
+            tournament_info = await pool.fetchrow(
+                "SELECT initials FROM tournaments WHERE id = $1",
+                tournament_id
+            )
+            
+            # Get teams category
+            settings = await pool.fetchrow(
+                "SELECT teams_category_id FROM tournament_settings WHERE tournament_id = $1",
+                tournament_id
+            )
+            
+            if settings and settings['teams_category_id']:
+                teams_category = interaction.guild.get_channel(settings['teams_category_id'])
+                
+                if teams_category:
+                    # Create team channel with format: team-{team_name}
+                    # Keep original casing, replace spaces with hyphens
+                    team_channel_name = f"team-{team['name'].replace(' ', '-')}"
+                    
+                    # Limit to Discord's 100 char limit
+                    if len(team_channel_name) > 100:
+                        team_channel_name = team_channel_name[:100]
+                    
+                    team_channel = await interaction.guild.create_text_channel(
+                        name=team_channel_name,
+                        category=teams_category,
+                        reason=f"Team channel for {team_name}"
+                    )
+                    
+                    # Send welcome message
+                    welcome_embed = discord.Embed(
+                        title=f"👋 Welcome {team_name}!",
+                        description="hi",
+                        color=discord.Color.green()
+                    )
+                    
+                    await team_channel.send(embed=welcome_embed)
+                    
+                    log.info(f"✅ Created team channel: {team_channel_name}")
+            
+            embed = discord.Embed(
+                title="✅ Team Approved",
+                description=f"Team **{team_name}** has been approved!",
+                color=discord.Color.green()
+            )
+            embed.add_field(name="Team Name", value=team_name, inline=True)
+            embed.add_field(name="Tournament", value=tournament_data['name'], inline=True)
+            embed.add_field(name="Status", value="Approved ✅", inline=True)
+            
+            if not empirical:
+                admin_link = await fetch_player_link(self.bot, interaction.user.id, interaction.guild)
+                embed.add_field(name="Approved By", value=admin_link, inline=False)
+            
+            await interaction.followup.send(embed=embed, ephemeral=True)
+            
+        except Exception as e:
+            log.error(f"❌ Error approving team: {e}")
+            await interaction.followup.send(
+                embed=discord.Embed(
+                    title="❌ Error",
+                    description=str(e),
+                    color=discord.Color.red()
+                ),
+                ephemeral=True
+            )
+    
+    # ═════════════════════════════════════════════════════════════════════════
+    # /team-info
+    # ═════════════════════════════════════════════════════════════════════════
+    
+    @app_commands.command(name="team-info", description="Get team details")
+    @app_commands.describe(
+        team_name="Team name",
+        tournament="Tournament name or initials (defaults to active)",
+        empirical="Show user in response? (true=hidden, false=visible)"
+    )
+    @app_commands.autocomplete(tournament=tournament_name_autocomplete)
+    @app_commands.autocomplete(team_name=team_name_autocomplete)
+    async def team_info(
+        self,
+        interaction: discord.Interaction,
+        team_name: str,
+        tournament: Optional[str] = None,
+        empirical: Optional[bool] = True
+    ):
+        """Get detailed information about a team."""
+        
+        await interaction.response.defer(ephemeral=True)
+        
+        try:
+            # Get tournament
+            if tournament:
+                tournament_data = await get_tournament_or_raise(tournament, interaction.guild.id)
+            else:
+                tournament_data = await get_active_tournament_or_raise(interaction.guild.id)
+            
+            tournament_id = tournament_data['id']
+            
+            pool = get_pool()
+            
+            async with pool.acquire() as conn:
+                team = await conn.fetchrow(
+                    "SELECT id, name, logo_url, is_approved FROM teams WHERE name = $1 AND tournament_id = $2",
+                    team_name, tournament_id
+                )
+                
+                if not team:
+                    await interaction.followup.send(
+                        embed=discord.Embed(
+                            title="❌ Team Not Found",
+                            description=f"Team '{team_name}' not found.",
+                            color=discord.Color.red()
+                        ),
+                        ephemeral=True
+                    )
+                    return
+                
+                # Get member count
+                member_count = await conn.fetchval(
+                    "SELECT COUNT(*) FROM team_members WHERE team_id = $1",
+                    team['id']
+                )
+            
+            embed = discord.Embed(
+                title=f"🏆 {team['name']}",
+                color=discord.Color.gold()
+            )
+            embed.add_field(name="Team ID", value=str(team['id']), inline=True)
+            embed.add_field(name="Tournament", value=tournament_data['name'], inline=True)
+            embed.add_field(name="Status", value="✅ Approved" if team['is_approved'] else "⏳ Pending", inline=True)
+            embed.add_field(name="Members", value=str(member_count), inline=True)
+            
+            if team['logo_url']:
+                embed.set_thumbnail(url=team['logo_url'])
+            
+            if not empirical:
+                requester_link = await fetch_player_link(self.bot, interaction.user.id, interaction.guild)
+                embed.add_field(name="Requested By", value=requester_link, inline=False)
+            
+            await interaction.followup.send(embed=embed, ephemeral=True)
+            
+        except Exception as e:
+            log.error(f"❌ Error getting team info: {e}")
+            await interaction.followup.send(
+                embed=discord.Embed(
+                    title="❌ Error",
+                    description=str(e),
+                    color=discord.Color.red()
+                ),
+                ephemeral=True
+            )
+    
+    # ═════════════════════════════════════════════════════════════════════════
+    # /team-roster-add
+    # ═════════════════════════════════════════════════════════════════════════
+    
+    @app_commands.command(name="team-roster-add", description="Add member to team roster")
+    @app_commands.describe(
+        team_name="Team name",
+        user="User to add",
+        role="Member role (leader/sudo/member)",
+        tournament="Tournament name or initials (defaults to active)",
+        empirical="Show user in response? (true=hidden, false=visible)"
+    )
+    @app_commands.autocomplete(tournament=tournament_name_autocomplete)
+    @app_commands.autocomplete(team_name=team_name_autocomplete)
+    @app_commands.choices(role=[
+        app_commands.Choice(name="leader", value="leader"),
+        app_commands.Choice(name="sudo", value="sudo"),
+        app_commands.Choice(name="member", value="member"),
+    ])
+    async def team_roster_add(
+        self,
+        interaction: discord.Interaction,
+        team_name: str,
+        user: discord.User,
+        role: str,
+        tournament: Optional[str] = None,
+        empirical: Optional[bool] = True
+    ):
+        """Add a member to a team roster."""
+        
+        await interaction.response.defer(ephemeral=True)
+        
+        try:
+            # Get tournament
+            if tournament:
+                tournament_data = await get_tournament_or_raise(tournament, interaction.guild.id)
+            else:
+                tournament_data = await get_active_tournament_or_raise(interaction.guild.id)
+            
+            tournament_id = tournament_data['id']
+            
+            pool = get_pool()
+            
+            async with pool.acquire() as conn:
+                team = await conn.fetchrow(
+                    "SELECT id FROM teams WHERE name = $1 AND tournament_id = $2",
+                    team_name, tournament_id
+                )
+                
+                if not team:
+                    await interaction.followup.send(
+                        embed=discord.Embed(
+                            title="❌ Team Not Found",
+                            description=f"Team '{team_name}' not found.",
+                            color=discord.Color.red()
+                        ),
+                        ephemeral=True
+                    )
+                    return
+                
+                team_id = team['id']
+                
+                # Check if member already exists
+                existing = await conn.fetchval(
+                    "SELECT id FROM team_members WHERE team_id = $1 AND user_id = $2",
+                    team_id, user.id
+                )
+                
+                if existing:
+                    await interaction.followup.send(
+                        embed=discord.Embed(
+                            title="⚠️ Already Member",
+                            description=f"{user.mention} is already a member of this team.",
+                            color=discord.Color.orange()
+                        ),
+                        ephemeral=True
+                    )
+                    return
+                
+                # Add member
+                await conn.execute(
+                    """
+                    INSERT INTO team_members (team_id, user_id, role)
+                    VALUES ($1, $2, $3)
+                    """,
+                    team_id, user.id, role
+                )
+                
+                log.info(f"✅ Added {user.name} to team {team_name} as {role}")
+            
+            embed = discord.Embed(
+                title="✅ Member Added",
+                description=f"{user.mention} has been added to **{team_name}**!",
+                color=discord.Color.green()
+            )
+            embed.add_field(name="Team", value=team_name, inline=True)
+            embed.add_field(name="Member", value=user.mention, inline=True)
+            embed.add_field(name="Role", value=role.capitalize(), inline=True)
+            
+            if not empirical:
+                admin_link = await fetch_player_link(self.bot, interaction.user.id, interaction.guild)
+                embed.add_field(name="Added By", value=admin_link, inline=False)
+            
+            await interaction.followup.send(embed=embed, ephemeral=True)
+            
+        except Exception as e:
+            log.error(f"❌ Error adding roster member: {e}")
+            await interaction.followup.send(
+                embed=discord.Embed(
+                    title="❌ Error",
+                    description=str(e),
+                    color=discord.Color.red()
+                ),
+                ephemeral=True
+            )
+    
+    # ═════════════════════════════════════════════════════════════════════════
+    # /team-roster-remove
+    # ═════════════════════════════════════════════════════════════════════════
+    
+    @app_commands.command(name="team-roster-remove", description="Remove member from team roster")
+    @app_commands.describe(
+        team_name="Team name",
+        user="User to remove",
+        tournament="Tournament name or initials (defaults to active)",
+        empirical="Show user in response? (true=hidden, false=visible)"
+    )
+    @app_commands.autocomplete(tournament=tournament_name_autocomplete)
+    @app_commands.autocomplete(team_name=team_name_autocomplete)
+    async def team_roster_remove(
+        self,
+        interaction: discord.Interaction,
+        team_name: str,
+        user: discord.User,
+        tournament: Optional[str] = None,
+        empirical: Optional[bool] = True
+    ):
+        """Remove a member from a team roster."""
+        
+        await interaction.response.defer(ephemeral=True)
+        
+        try:
+            # Get tournament
+            if tournament:
+                tournament_data = await get_tournament_or_raise(tournament, interaction.guild.id)
+            else:
+                tournament_data = await get_active_tournament_or_raise(interaction.guild.id)
+            
+            tournament_id = tournament_data['id']
+            
+            pool = get_pool()
+            
+            async with pool.acquire() as conn:
+                team = await conn.fetchrow(
+                    "SELECT id FROM teams WHERE name = $1 AND tournament_id = $2",
+                    team_name, tournament_id
+                )
+                
+                if not team:
+                    await interaction.followup.send(
+                        embed=discord.Embed(
+                            title="❌ Team Not Found",
+                            description=f"Team '{team_name}' not found.",
+                            color=discord.Color.red()
+                        ),
+                        ephemeral=True
+                    )
+                    return
+                
+                team_id = team['id']
+                
+                # Remove member
+                result = await conn.execute(
+                    "DELETE FROM team_members WHERE team_id = $1 AND user_id = $2",
+                    team_id, user.id
+                )
+                
+                log.info(f"✅ Removed {user.name} from team {team_name}")
+            
+            embed = discord.Embed(
+                title="✅ Member Removed",
+                description=f"{user.mention} has been removed from **{team_name}**!",
+                color=discord.Color.green()
+            )
+            embed.add_field(name="Team", value=team_name, inline=True)
+            embed.add_field(name="Removed Member", value=user.mention, inline=True)
+            
+            if not empirical:
+                admin_link = await fetch_player_link(self.bot, interaction.user.id, interaction.guild)
+                embed.add_field(name="Removed By", value=admin_link, inline=False)
+            
+            await interaction.followup.send(embed=embed, ephemeral=True)
+            
+        except Exception as e:
+            log.error(f"❌ Error removing roster member: {e}")
+            await interaction.followup.send(
+                embed=discord.Embed(
+                    title="❌ Error",
+                    description=str(e),
+                    color=discord.Color.red()
+                ),
+                ephemeral=True
+            )
+    
+    # ═════════════════════════════════════════════════════════════════════════
+    # /team-roster
+    # ═════════════════════════════════════════════════════════════════════════
+    
+    @app_commands.command(name="team-roster", description="View team roster")
+    @app_commands.describe(
+        team_name="Team name",
+        tournament="Tournament name or initials (defaults to active)",
+        empirical="Show user in response? (true=hidden, false=visible)"
+    )
+    @app_commands.autocomplete(tournament=tournament_name_autocomplete)
+    @app_commands.autocomplete(team_name=team_name_autocomplete)
+    async def team_roster(
+        self,
+        interaction: discord.Interaction,
+        team_name: str,
+        tournament: Optional[str] = None,
+        empirical: Optional[bool] = True
+    ):
+        """View all members of a team."""
+        
+        await interaction.response.defer(ephemeral=True)
+        
+        try:
+            # Get tournament
+            if tournament:
+                tournament_data = await get_tournament_or_raise(tournament, interaction.guild.id)
+            else:
+                tournament_data = await get_active_tournament_or_raise(interaction.guild.id)
+            
+            tournament_id = tournament_data['id']
+            
+            pool = get_pool()
+            
+            async with pool.acquire() as conn:
+                team = await conn.fetchrow(
+                    "SELECT id FROM teams WHERE name = $1 AND tournament_id = $2",
+                    team_name, tournament_id
+                )
+                
+                if not team:
+                    await interaction.followup.send(
+                        embed=discord.Embed(
+                            title="❌ Team Not Found",
+                            description=f"Team '{team_name}' not found.",
+                            color=discord.Color.red()
+                        ),
+                        ephemeral=True
+                    )
+                    return
+                
+                team_id = team['id']
+                
+                # Get roster
+                members = await conn.fetch(
+                    "SELECT user_id, role FROM team_members WHERE team_id = $1 ORDER BY role DESC, user_id",
+                    team_id
+                )
+            
+            if not members:
+                await interaction.followup.send(
+                    embed=discord.Embed(
+                        title="👥 Team Roster",
+                        description=f"{team_name} has no members yet.",
+                        color=discord.Color.blurple()
+                    ),
+                    ephemeral=True
+                )
+                return
+            
+            embed = discord.Embed(
+                title=f"👥 Roster for {team_name}",
+                description=f"Total: {len(members)} member(s)",
+                color=discord.Color.blurple()
+            )
+            
+            for member in members:
+                member_link = await fetch_player_link(self.bot, member['user_id'], interaction.guild)
+                role_emoji = {
+                    "leader": "👑",
+                    "sudo": "⚡",
+                    "member": "👤",
+                }.get(member['role'], "❓")
+                
+                embed.add_field(
+                    name=f"{role_emoji} {member_link}",
+                    value=f"Role: {member['role'].capitalize()}",
+                    inline=False
+                )
+            
+            if not empirical:
+                requester_link = await fetch_player_link(self.bot, interaction.user.id, interaction.guild)
+                embed.add_field(name="Requested By", value=requester_link, inline=False)
+            
+            await interaction.followup.send(embed=embed, ephemeral=True)
+            
+        except Exception as e:
+            log.error(f"❌ Error getting team roster: {e}")
+            await interaction.followup.send(
+                embed=discord.Embed(
+                    title="❌ Error",
+                    description=str(e),
+                    color=discord.Color.red()
+                ),
+                ephemeral=True
+            )
+    
+    # ═════════════════════════════════════════════════════════════════════════
+    # /team-upload-logo
+    # ═════════════════════════════════════════════════════════════════════════
+    
+    @app_commands.command(name="team-upload-logo", description="Upload team logo from attachment")
+    @app_commands.describe(
+        team_name="Team name",
+        tournament="Tournament name or initials (defaults to active)",
+        empirical="Show user in response? (true=hidden, false=visible)"
+    )
+    @app_commands.autocomplete(tournament=tournament_name_autocomplete)
+    @app_commands.autocomplete(team_name=team_name_autocomplete)
+    async def team_upload_logo(
+        self,
+        interaction: discord.Interaction,
+        team_name: str,
+        tournament: Optional[str] = None,
+        empirical: Optional[bool] = True
+    ):
+        """Upload a team logo from an attached image file."""
+        
+        await interaction.response.defer(ephemeral=True)
+        
+        try:
+            # Check if user attached an image
+            if not interaction.message or not interaction.message.attachments:
+                await interaction.followup.send(
+                    embed=discord.Embed(
+                        title="❌ No Image Attached",
+                        description="Please attach an image file to upload.",
+                        color=discord.Color.red()
+                    ),
+                    ephemeral=True
+                )
+                return
+            
+            attachment = interaction.message.attachments[0]
+            
+            # Validate image type
+            if not attachment.content_type or not attachment.content_type.startswith('image/'):
+                await interaction.followup.send(
+                    embed=discord.Embed(
+                        title="❌ Invalid File Type",
+                        description="Please upload an image file (PNG, JPG, GIF, etc.).",
+                        color=discord.Color.red()
+                    ),
+                    ephemeral=True
+                )
+                return
+            
+            # Get tournament
+            if tournament:
+                tournament_data = await get_tournament_or_raise(tournament, interaction.guild.id)
+            else:
+                tournament_data = await get_active_tournament_or_raise(interaction.guild.id)
+            
+            tournament_id = tournament_data['id']
+            
+            pool = get_pool()
+            
+            async with pool.acquire() as conn:
+                team = await conn.fetchrow(
+                    "SELECT id FROM teams WHERE name = $1 AND tournament_id = $2",
+                    team_name, tournament_id
+                )
+                
+                if not team:
+                    await interaction.followup.send(
+                        embed=discord.Embed(
+                            title="❌ Team Not Found",
+                            description=f"Team '{team_name}' not found.",
+                            color=discord.Color.red()
+                        ),
+                        ephemeral=True
+                    )
+                    return
+            
+            # Download image to temp file
+            async with aiohttp.ClientSession() as session:
+                async with session.get(attachment.url) as resp:
+                    if resp.status != 200:
+                        raise Exception("Failed to download image")
+                    
+                    # Create temp file
+                    with tempfile.NamedTemporaryFile(delete=False, suffix=".png") as tmp:
+                        tmp.write(await resp.read())
+                        temp_path = tmp.name
+            
+            try:
+                # Upload to Cloudinary
+                public_id = f"team-{team['id']}-logo"
+                logo_url = await upload_image_to_cloudinary(
+                    temp_path,
+                    public_id,
+                    folder=f"tournament-{tournament_id}"
+                )
+                
+                # Update team in database
+                async with pool.acquire() as conn:
+                    await conn.execute(
+                        "UPDATE teams SET logo_url = $1 WHERE id = $2",
+                        logo_url, team['id']
+                    )
+                
+                # Post to admin images channel
+                settings = await pool.fetchrow(
+                    "SELECT admin_image_channel_id FROM tournament_settings WHERE tournament_id = $1",
+                    tournament_id
+                )
+                
+                if settings and settings['admin_image_channel_id']:
+                    channel = self.bot.get_channel(settings['admin_image_channel_id'])
+                    if channel:
+                        admin_link = await fetch_player_link(self.bot, interaction.user.id, interaction.guild)
+                        embed = discord.Embed(
+                            title=f"🖼️ {team_name} Logo Uploaded",
+                            color=discord.Color.green()
+                        )
+                        embed.add_field(name="Team", value=team_name, inline=True)
+                        embed.add_field(name="Tournament", value=tournament_data['name'], inline=True)
+                        embed.add_field(name="Uploaded By", value=admin_link, inline=True)
+                        embed.set_image(url=logo_url)
+                        
+                        try:
+                            await channel.send(embed=embed)
+                        except Exception as e:
+                            log.warning(f"Could not post to admin images channel: {e}")
+                
+                log.info(f"✅ Uploaded logo for team {team_name}")
+                
+                embed = discord.Embed(
+                    title="✅ Logo Uploaded",
+                    description=f"Logo for **{team_name}** has been uploaded to Cloudinary!",
+                    color=discord.Color.green()
+                )
+                embed.add_field(name="Team", value=team_name, inline=True)
+                embed.add_field(name="Tournament", value=tournament_data['name'], inline=True)
+                embed.set_thumbnail(url=logo_url)
+                
+                if not empirical:
+                    uploader_link = await fetch_player_link(self.bot, interaction.user.id, interaction.guild)
+                    embed.add_field(name="Uploaded By", value=uploader_link, inline=False)
+                
+                await interaction.followup.send(embed=embed, ephemeral=True)
+            
+            finally:
+                # Clean up temp file
+                if os.path.exists(temp_path):
+                    os.remove(temp_path)
+        
+        except Exception as e:
+            log.error(f"❌ Error uploading logo: {e}")
+            await interaction.followup.send(
+                embed=discord.Embed(
+                    title="❌ Error",
+                    description=str(e),
+                    color=discord.Color.red()
+                ),
+                ephemeral=True
+            )
+    
+    # ═════════════════════════════════════════════════════════════════════════
+    # /team-update-logo
+    # ═════════════════════════════════════════════════════════════════════════
+    
+    @app_commands.command(name="team-update-logo", description="Update team logo from URL or attachment")
+    @app_commands.describe(
+        team_name="Team name",
+        tournament="Tournament name or initials (defaults to active)",
+        empirical="Show user in response? (true=hidden, false=visible)"
+    )
+    @app_commands.autocomplete(tournament=tournament_name_autocomplete)
+    @app_commands.autocomplete(team_name=team_name_autocomplete)
+    async def team_update_logo(
+        self,
+        interaction: discord.Interaction,
+        team_name: str,
+        tournament: Optional[str] = None,
+        empirical: Optional[bool] = True
+    ):
+        """Update a team's logo from an attached image file."""
+        
+        await interaction.response.defer(ephemeral=True)
+        
+        try:
+            # Check if user attached an image
+            if not interaction.message or not interaction.message.attachments:
+                await interaction.followup.send(
+                    embed=discord.Embed(
+                        title="❌ No Image Attached",
+                        description="Please attach an image file to upload.",
+                        color=discord.Color.red()
+                    ),
+                    ephemeral=True
+                )
+                return
+            
+            attachment = interaction.message.attachments[0]
+            
+            # Validate image type
+            if not attachment.content_type or not attachment.content_type.startswith('image/'):
+                await interaction.followup.send(
+                    embed=discord.Embed(
+                        title="❌ Invalid File Type",
+                        description="Please upload an image file (PNG, JPG, GIF, etc.).",
+                        color=discord.Color.red()
+                    ),
+                    ephemeral=True
+                )
+                return
+            
+            # Get tournament
+            if tournament:
+                tournament_data = await get_tournament_or_raise(tournament, interaction.guild.id)
+            else:
+                tournament_data = await get_active_tournament_or_raise(interaction.guild.id)
+            
+            tournament_id = tournament_data['id']
+            
+            pool = get_pool()
+            
+            async with pool.acquire() as conn:
+                team = await conn.fetchrow(
+                    "SELECT id FROM teams WHERE name = $1 AND tournament_id = $2",
+                    team_name, tournament_id
+                )
+                
+                if not team:
+                    await interaction.followup.send(
+                        embed=discord.Embed(
+                            title="❌ Team Not Found",
+                            description=f"Team '{team_name}' not found.",
+                            color=discord.Color.red()
+                        ),
+                        ephemeral=True
+                    )
+                    return
+            
+            # Download image to temp file
+            async with aiohttp.ClientSession() as session:
+                async with session.get(attachment.url) as resp:
+                    if resp.status != 200:
+                        raise Exception("Failed to download image")
+                    
+                    # Create temp file
+                    with tempfile.NamedTemporaryFile(delete=False, suffix=".png") as tmp:
+                        tmp.write(await resp.read())
+                        temp_path = tmp.name
+            
+            try:
+                # Upload to Cloudinary
+                public_id = f"team-{team['id']}-logo"
+                logo_url = await upload_image_to_cloudinary(
+                    temp_path,
+                    public_id,
+                    folder=f"tournament-{tournament_id}"
+                )
+                
+                # Update team in database
+                async with pool.acquire() as conn:
+                    await conn.execute(
+                        "UPDATE teams SET logo_url = $1 WHERE id = $2",
+                        logo_url, team['id']
+                    )
+                
+                # Post to admin images channel
+                settings = await pool.fetchrow(
+                    "SELECT admin_image_channel_id FROM tournament_settings WHERE tournament_id = $1",
+                    tournament_id
+                )
+                
+                if settings and settings['admin_image_channel_id']:
+                    channel = self.bot.get_channel(settings['admin_image_channel_id'])
+                    if channel:
+                        admin_link = await fetch_player_link(self.bot, interaction.user.id, interaction.guild)
+                        embed = discord.Embed(
+                            title=f"🖼️ {team_name} Logo Updated",
+                            color=discord.Color.blue()
+                        )
+                        embed.add_field(name="Team", value=team_name, inline=True)
+                        embed.add_field(name="Tournament", value=tournament_data['name'], inline=True)
+                        embed.add_field(name="Updated By", value=admin_link, inline=True)
+                        embed.set_image(url=logo_url)
+                        
+                        try:
+                            await channel.send(embed=embed)
+                        except Exception as e:
+                            log.warning(f"Could not post to admin images channel: {e}")
+                
+                log.info(f"✅ Updated logo for team {team_name}")
+                
+                embed = discord.Embed(
+                    title="✅ Logo Updated",
+                    description=f"Logo for **{team_name}** has been updated on Cloudinary!",
+                    color=discord.Color.green()
+                )
+                embed.add_field(name="Team", value=team_name, inline=True)
+                embed.add_field(name="Tournament", value=tournament_data['name'], inline=True)
+                embed.set_thumbnail(url=logo_url)
+                
+                if not empirical:
+                    updater_link = await fetch_player_link(self.bot, interaction.user.id, interaction.guild)
+                    embed.add_field(name="Updated By", value=updater_link, inline=False)
+                
+                await interaction.followup.send(embed=embed, ephemeral=True)
+            
+            finally:
+                # Clean up temp file
+                if os.path.exists(temp_path):
+                    os.remove(temp_path)
+        
+        except Exception as e:
+            log.error(f"❌ Error updating logo: {e}")
+            await interaction.followup.send(
+                embed=discord.Embed(
+                    title="❌ Error",
+                    description=str(e),
+                    color=discord.Color.red()
+                ),
+                ephemeral=True
+            )
+    
+    # ═════════════════════════════════════════════════════════════════════════
+    # /team-delete
+    # ═════════════════════════════════════════════════════════════════════════
+    
+    @app_commands.command(name="team-delete", description="Delete a team (Tournament Admin only)")
+    @app_commands.describe(
+        team_name="Team name",
+        tournament="Tournament name or initials (defaults to active)",
+        confirm="Type 'yes' to confirm deletion",
+        empirical="Show user in response? (true=hidden, false=visible)"
+    )
+    @app_commands.autocomplete(tournament=tournament_name_autocomplete)
+    @app_commands.autocomplete(team_name=team_name_autocomplete)
+    async def team_delete(
+        self,
+        interaction: discord.Interaction,
+        team_name: str,
+        tournament: Optional[str] = None,
+        confirm: Optional[str] = "no",
+        empirical: Optional[bool] = True
+    ):
+        """Delete a team (cascade deletes roster and matches)."""
+        
+        await interaction.response.defer(ephemeral=True)
+        
+        # Check if user is tournament admin or super admin
+        try:
+            # Get tournament
+            if tournament:
+                tournament_data = await get_tournament_or_raise(tournament, interaction.guild.id)
+            else:
+                tournament_data = await get_active_tournament_or_raise(interaction.guild.id)
+            
+            tournament_id = tournament_data['id']
+            
+            is_admin = await is_tournament_admin(interaction.user.id, tournament_id) or await is_super_admin(interaction.user.id)
+            if not is_admin:
+                await interaction.followup.send(
+                    embed=discord.Embed(
+                        title="❌ Permission Denied",
+                        description="Only tournament admins can delete teams.",
+                        color=discord.Color.red()
+                    ),
+                    ephemeral=True
+                )
+                return
+            
+            if confirm.lower() != "yes":
+                await interaction.followup.send(
+                    embed=discord.Embed(
+                        title="❌ Deletion Cancelled",
+                        description="To delete a team, type 'yes' as the confirm parameter.",
+                        color=discord.Color.orange()
+                    ),
+                    ephemeral=True
+                )
+                return
+            
+            pool = get_pool()
+            
+            async with pool.acquire() as conn:
+                team = await conn.fetchrow(
+                    "SELECT id FROM teams WHERE name = $1 AND tournament_id = $2",
+                    team_name, tournament_id
+                )
+                
+                if not team:
+                    await interaction.followup.send(
+                        embed=discord.Embed(
+                            title="❌ Team Not Found",
+                            description=f"Team '{team_name}' not found.",
+                            color=discord.Color.red()
+                        ),
+                        ephemeral=True
+                    )
+                    return
+                
+                # Delete team (cascade deletes roster)
+                await conn.execute(
+                    "DELETE FROM teams WHERE id = $1",
+                    team['id']
+                )
+                
+                log.info(f"✅ Deleted team: {team_name}")
+            
+            embed = discord.Embed(
+                title="✅ Team Deleted",
+                description=f"Team **{team_name}** has been permanently deleted.",
+                color=discord.Color.green()
+            )
+            embed.add_field(name="Team", value=team_name, inline=True)
+            embed.add_field(name="Tournament", value=tournament_data['name'], inline=True)
+            
+            if not empirical:
+                deleter_link = await fetch_player_link(self.bot, interaction.user.id, interaction.guild)
+                embed.add_field(name="Deleted By", value=deleter_link, inline=False)
+            
+            await interaction.followup.send(embed=embed, ephemeral=True)
+            
+        except Exception as e:
+            log.error(f"❌ Error deleting team: {e}")
+            await interaction.followup.send(
+                embed=discord.Embed(
+                    title="❌ Error",
+                    description=str(e),
+                    color=discord.Color.red()
+                ),
+                ephemeral=True
+            )
+
+
+async def setup(bot: commands.Bot):
+    """Load the cog."""
+    await bot.add_cog(TeamCog(bot))
+    log.info("✅ TeamCog loaded")
