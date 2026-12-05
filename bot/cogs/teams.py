@@ -40,17 +40,30 @@ class ApproveTeamView(discord.ui.View):
     
     @discord.ui.button(label="✅ Approve Team", style=discord.ButtonStyle.green)
     async def approve_button(self, interaction: discord.Interaction, button: discord.ui.Button):
-        """Approve team and create Discord channel."""
+        """Approve team, create channel and roles, assign to members."""
         
         await interaction.response.defer(ephemeral=True)
         
         try:
             pool = get_pool()
             
+            # Permission check: tournament admin or super admin only
+            is_admin = await is_tournament_admin(interaction.user.id, self.tournament_id) or await is_super_admin(interaction.user.id)
+            if not is_admin:
+                await interaction.followup.send(
+                    embed=discord.Embed(
+                        title="❌ Permission Denied",
+                        description="Only tournament admins can approve teams.",
+                        color=discord.Color.red()
+                    ),
+                    ephemeral=True
+                )
+                return
+            
             # Get team info
             async with pool.acquire() as conn:
                 team = await conn.fetchrow(
-                    "SELECT name, is_approved FROM teams WHERE id = $1",
+                    "SELECT name, is_approved, logo_url FROM teams WHERE id = $1",
                     self.team_id
                 )
                 
@@ -64,7 +77,7 @@ class ApproveTeamView(discord.ui.View):
             
             # Get tournament info
             tournament_data = await get_pool().fetchrow(
-                "SELECT initials FROM tournaments WHERE id = $1",
+                "SELECT initials, name FROM tournaments WHERE id = $1",
                 self.tournament_id
             )
             
@@ -75,12 +88,56 @@ class ApproveTeamView(discord.ui.View):
                     self.team_id
                 )
             
-            # Get teams category
+            # Get settings (category, participant role)
             settings = await pool.fetchrow(
-                "SELECT teams_category_id FROM tournament_settings WHERE tournament_id = $1",
+                "SELECT teams_category_id, participant_role_id FROM tournament_settings WHERE tournament_id = $1",
                 self.tournament_id
             )
             
+            # Fetch roster user IDs
+            async with pool.acquire() as conn:
+                roster_ids = await conn.fetch(
+                    "SELECT user_id FROM team_members WHERE team_id = $1",
+                    self.team_id
+                )
+            member_ids = [r['user_id'] for r in roster_ids]
+            
+            # Create team role: {initials}-team-{name}
+            team_role = None
+            try:
+                raw_role_name = f"{tournament_data['initials']}-team-{team['name'].replace(' ', '-')}"[:100]
+                team_role = await self.guild.create_role(
+                    name=raw_role_name,
+                    color=discord.Color.blurple(),
+                    reason=f"Team role for {team['name']}"
+                )
+                async with pool.acquire() as conn:
+                    await conn.execute(
+                        "UPDATE teams SET role_id = $1 WHERE id = $2",
+                        team_role.id, self.team_id
+                    )
+            except Exception as e:
+                log.warning(f"Could not create team role: {e}")
+            
+            # Assign roles to all team members: team role + participant role
+            participant_role = None
+            if settings and settings['participant_role_id']:
+                participant_role = self.guild.get_role(settings['participant_role_id'])
+            
+            for uid in member_ids:
+                member = self.guild.get_member(uid)
+                if not member:
+                    continue
+                try:
+                    if team_role:
+                        await member.add_roles(team_role, reason=f"Team member of {team['name']}")
+                    if participant_role:
+                        await member.add_roles(participant_role, reason=f"Participant of {tournament_data['name']}")
+                except Exception as e:
+                    log.warning(f"Could not assign roles to {uid}: {e}")
+            
+            # Create team channel
+            team_channel = None
             if settings and settings['teams_category_id']:
                 teams_category = self.bot.get_channel(settings['teams_category_id'])
                 
@@ -91,11 +148,27 @@ class ApproveTeamView(discord.ui.View):
                     if len(team_channel_name) > 100:
                         team_channel_name = team_channel_name[:100]
                     
+                    overwrites = {
+                        self.guild.default_role: discord.PermissionOverwrite(view_channel=False),
+                    }
+                    if team_role:
+                        overwrites[team_role] = discord.PermissionOverwrite(view_channel=True, send_messages=True)
+                    if participant_role:
+                        overwrites[participant_role] = discord.PermissionOverwrite(view_channel=True, send_messages=True)
+                    
                     team_channel = await self.guild.create_text_channel(
                         name=team_channel_name,
                         category=teams_category,
+                        overwrites=overwrites,
                         reason=f"Team channel for {team['name']}"
                     )
+                    
+                    # Store the team channel ID for announcements
+                    async with pool.acquire() as conn:
+                        await conn.execute(
+                            "UPDATE teams SET channel_id = $1 WHERE id = $2",
+                            team_channel.id, self.team_id
+                        )
                     
                     formatted_team_name = to_sans_serif_bold(team['name'])
                     embed = discord.Embed(
@@ -108,7 +181,7 @@ class ApproveTeamView(discord.ui.View):
                     
                     log.info(f"✅ Approved team {team['name']} and created channel")
             
-            await interaction.followup.send(f"✅ Team **{team['name']}** approved and channel created!", ephemeral=True)
+            await interaction.followup.send(f"✅ Team **{team['name']}** approved, channel and roles assigned!", ephemeral=True)
             
             # Update the original message to remove button
             if interaction.message:
@@ -117,6 +190,116 @@ class ApproveTeamView(discord.ui.View):
         except Exception as e:
             log.error(f"❌ Error approving team: {e}")
             await interaction.followup.send(f"❌ Error: {str(e)}", ephemeral=True)
+
+
+# ═════════════════════════════════════════════════════════════════════════════
+# Team Announcement Helpers
+# ═════════════════════════════════════════════════════════════════════════════
+
+async def announce_team(bot, guild, tournament_id: int, team_id: int) -> bool:
+    """
+    Post the team announcement in the teams channel (updates category).
+    Shows team name, roster, logo, and team channel link.
+    Returns True on success.
+    """
+    from bot.utils.text_formatting import to_sans_serif_bold
+    
+    pool = get_pool()
+    
+    async with pool.acquire() as conn:
+        team = await conn.fetchrow(
+            "SELECT name, logo_url, channel_id FROM teams WHERE id = $1",
+            team_id
+        )
+        tournament = await conn.fetchrow(
+            "SELECT name FROM tournaments WHERE id = $1",
+            tournament_id
+        )
+        settings = await conn.fetchrow(
+            "SELECT teams_channel_id FROM tournament_settings WHERE tournament_id = $1",
+            tournament_id
+        )
+        roster = await conn.fetch(
+            """
+            SELECT tm.user_id, tm.role
+            FROM team_members tm
+            WHERE tm.team_id = $1
+            ORDER BY tm.role
+            """,
+            team_id
+        )
+    
+    if not team or not settings or not settings['teams_channel_id']:
+        return False
+    
+    announce_channel = bot.get_channel(settings['teams_channel_id'])
+    if not announce_channel:
+        return False
+    
+    # Build roster
+    roster_text = ""
+    for r in roster:
+        member = guild.get_member(r['user_id'])
+        name = member.display_name if member else f"<@{r['user_id']}>"
+        role_icon = "👑" if r['role'] == 'leader' else "👤"
+        roster_text += f"{role_icon} {name}\n"
+    
+    announce_embed = discord.Embed(
+        title=f"📣 Team: {to_sans_serif_bold(team['name'])}",
+        description=f"**{team['name']}** is competing in {tournament['name']}!",
+        color=discord.Color.green()
+    )
+    announce_embed.add_field(name="Roster", value=roster_text or "No members", inline=False)
+    if team['channel_id']:
+        announce_embed.add_field(name="Team Channel", value=f"<#{team['channel_id']}>", inline=True)
+    if team['logo_url']:
+        announce_embed.set_image(url=team['logo_url'])
+    
+    try:
+        await announce_channel.send(embed=announce_embed)
+        return True
+    except Exception as e:
+        log.error(f"❌ Failed to announce team {team['name']}: {e}")
+        return False
+
+
+class AnnounceTeamView(discord.ui.View):
+    """Button on the logo embed (admin-images) to announce the team."""
+    
+    def __init__(self, bot: commands.Bot, tournament_id: int, team_id: int):
+        super().__init__(timeout=None)
+        self.bot = bot
+        self.tournament_id = tournament_id
+        self.team_id = team_id
+    
+    @discord.ui.button(label="📣 Announce Team", style=discord.ButtonStyle.green)
+    async def announce_button(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await interaction.response.defer(ephemeral=True)
+        
+        # Permission check: tournament admin or super admin only
+        is_admin = await is_tournament_admin(interaction.user.id, self.tournament_id) or await is_super_admin(interaction.user.id)
+        if not is_admin:
+            await interaction.followup.send(
+                embed=discord.Embed(
+                    title="❌ Permission Denied",
+                    description="Only tournament admins can announce teams.",
+                    color=discord.Color.red()
+                ),
+                ephemeral=True
+            )
+            return
+        
+        success = await announce_team(self.bot, interaction.guild, self.tournament_id, self.team_id)
+        
+        if success:
+            await interaction.followup.send("✅ Team announced in the teams channel!", ephemeral=True)
+            if interaction.message:
+                await interaction.message.edit(view=None)
+        else:
+            await interaction.followup.send(
+                "❌ Could not announce — teams channel not found for this tournament.",
+                ephemeral=True
+            )
 
 
 class TeamCog(commands.Cog):
@@ -999,49 +1182,38 @@ class TeamCog(commands.Cog):
             )
     
     # ═════════════════════════════════════════════════════════════════════════
-    # /team-upload-logo
+    # /team-logo
     # ═════════════════════════════════════════════════════════════════════════
     
-    @app_commands.command(name="team-upload-logo", description="Upload team logo from attachment")
+    @app_commands.command(name="team-logo", description="Set or update a team logo (Tournament Admin only)")
     @app_commands.describe(
         team_name="Team name",
+        logo="Logo image file (PNG, JPG, GIF)",
         tournament="Tournament name or initials (defaults to active)",
         empirical="Show user in response? (true=hidden, false=visible)"
     )
     @app_commands.autocomplete(tournament=tournament_name_autocomplete)
     @app_commands.autocomplete(team_name=team_name_autocomplete)
-    async def team_upload_logo(
+    async def team_logo(
         self,
         interaction: discord.Interaction,
         team_name: str,
+        logo: discord.Attachment,
         tournament: Optional[str] = None,
         empirical: Optional[bool] = True
     ):
-        """Upload a team logo from an attached image file."""
+        """Set or update a team's logo. Overwrites any existing logo."""
         
         await interaction.response.defer(ephemeral=True)
         
+        temp_path = None
         try:
-            # Check if user attached an image
-            if not interaction.message or not interaction.message.attachments:
-                await interaction.followup.send(
-                    embed=discord.Embed(
-                        title="❌ No Image Attached",
-                        description="Please attach an image file to upload.",
-                        color=discord.Color.red()
-                    ),
-                    ephemeral=True
-                )
-                return
-            
-            attachment = interaction.message.attachments[0]
-            
             # Validate image type
-            if not attachment.content_type or not attachment.content_type.startswith('image/'):
+            if not logo.content_type or not logo.content_type.startswith('image/'):
                 await interaction.followup.send(
                     embed=discord.Embed(
                         title="❌ Invalid File Type",
-                        description="Please upload an image file (PNG, JPG, GIF, etc.).",
+                        description="Please upload an image file (PNG, JPG, GIF).",
                         color=discord.Color.red()
                     ),
                     ephemeral=True
@@ -1060,7 +1232,7 @@ class TeamCog(commands.Cog):
             
             async with pool.acquire() as conn:
                 team = await conn.fetchrow(
-                    "SELECT id FROM teams WHERE name = $1 AND tournament_id = $2",
+                    "SELECT id, logo_url FROM teams WHERE name = $1 AND tournament_id = $2",
                     team_name, tournament_id
                 )
                 
@@ -1074,82 +1246,100 @@ class TeamCog(commands.Cog):
                         ephemeral=True
                     )
                     return
+                
+                # Check permission: team leader/sudo OR tournament admin
+                member_role = await conn.fetchval(
+                    "SELECT role FROM team_members WHERE team_id = $1 AND user_id = $2",
+                    team['id'], interaction.user.id
+                )
+                is_team_lead = member_role in ('leader', 'sudo')
+                is_admin = await is_tournament_admin(interaction.user.id, tournament_id) or await is_super_admin(interaction.user.id)
+                
+                if not is_team_lead and not is_admin:
+                    await interaction.followup.send(
+                        embed=discord.Embed(
+                            title="❌ Permission Denied",
+                            description="Only the team leader/co-leader can set this team's logo, or a tournament admin can set it for them.",
+                            color=discord.Color.red()
+                        ),
+                        ephemeral=True
+                    )
+                    return
             
             # Download image to temp file
             async with aiohttp.ClientSession() as session:
-                async with session.get(attachment.url) as resp:
+                async with session.get(logo.url) as resp:
                     if resp.status != 200:
                         raise Exception("Failed to download image")
                     
-                    # Create temp file
                     with tempfile.NamedTemporaryFile(delete=False, suffix=".png") as tmp:
                         tmp.write(await resp.read())
                         temp_path = tmp.name
             
-            try:
-                # Upload to Cloudinary
-                public_id = f"team-{team['id']}-logo"
-                logo_url = await upload_image_to_cloudinary(
-                    temp_path,
-                    public_id,
-                    folder=f"tournament-{tournament_id}"
+            # Upload to Cloudinary (same public_id overwrites previous logo)
+            public_id = f"team-{team['id']}-logo"
+            logo_url = await upload_image_to_cloudinary(
+                temp_path,
+                public_id,
+                folder=f"tournament-{tournament_id}"
+            )
+            
+            # Update team in database
+            async with pool.acquire() as conn:
+                await conn.execute(
+                    "UPDATE teams SET logo_url = $1 WHERE id = $2",
+                    logo_url, team['id']
                 )
-                
-                # Update team in database
-                async with pool.acquire() as conn:
-                    await conn.execute(
-                        "UPDATE teams SET logo_url = $1 WHERE id = $2",
-                        logo_url, team['id']
-                    )
-                
-                # Post to admin images channel
-                settings = await pool.fetchrow(
+            
+            is_update = team['logo_url'] is not None
+            action = "Updated" if is_update else "Uploaded"
+            
+            # Post to admin images channel
+            async with pool.acquire() as conn:
+                settings = await conn.fetchrow(
                     "SELECT admin_image_channel_id FROM tournament_settings WHERE tournament_id = $1",
                     tournament_id
                 )
-                
-                if settings and settings['admin_image_channel_id']:
-                    channel = self.bot.get_channel(settings['admin_image_channel_id'])
-                    if channel:
-                        admin_link = await fetch_player_link(self.bot, interaction.user.id, interaction.guild)
-                        embed = discord.Embed(
-                            title=f"🖼️ {team_name} Logo Uploaded",
-                            color=discord.Color.green()
-                        )
-                        embed.add_field(name="Team", value=team_name, inline=True)
-                        embed.add_field(name="Tournament", value=tournament_data['name'], inline=True)
-                        embed.add_field(name="Uploaded By", value=admin_link, inline=True)
-                        embed.set_image(url=logo_url)
-                        
-                        try:
-                            await channel.send(embed=embed)
-                        except Exception as e:
-                            log.warning(f"Could not post to admin images channel: {e}")
-                
-                log.info(f"✅ Uploaded logo for team {team_name}")
-                
-                embed = discord.Embed(
-                    title="✅ Logo Uploaded",
-                    description=f"Logo for **{team_name}** has been uploaded to Cloudinary!",
-                    color=discord.Color.green()
-                )
-                embed.add_field(name="Team", value=team_name, inline=True)
-                embed.add_field(name="Tournament", value=tournament_data['name'], inline=True)
-                embed.set_thumbnail(url=logo_url)
-                
-                if not empirical:
-                    uploader_link = await fetch_player_link(self.bot, interaction.user.id, interaction.guild)
-                    embed.add_field(name="Uploaded By", value=uploader_link, inline=False)
-                
-                await interaction.followup.send(embed=embed, ephemeral=True)
             
-            finally:
-                # Clean up temp file
-                if os.path.exists(temp_path):
-                    os.remove(temp_path)
+            if settings and settings['admin_image_channel_id']:
+                channel = self.bot.get_channel(settings['admin_image_channel_id'])
+                if channel:
+                    admin_link = await fetch_player_link(self.bot, interaction.user.id, interaction.guild)
+                    img_embed = discord.Embed(
+                        title=f"🖼️ {team_name} Logo {action}",
+                        color=discord.Color.blue()
+                    )
+                    img_embed.add_field(name="Team", value=team_name, inline=True)
+                    img_embed.add_field(name="Tournament", value=tournament_data['name'], inline=True)
+                    img_embed.add_field(name="By", value=admin_link, inline=True)
+                    img_embed.set_image(url=logo_url)
+                    
+                    announce_view = AnnounceTeamView(self.bot, tournament_id, team['id'])
+                    
+                    try:
+                        await channel.send(embed=img_embed, view=announce_view)
+                    except Exception as e:
+                        log.warning(f"Could not post to admin images channel: {e}")
+            
+            log.info(f"✅ {action} logo for team {team_name}")
+            
+            embed = discord.Embed(
+                title=f"✅ Logo {action}",
+                description=f"Logo for **{team_name}** has been {action.lower()} to Cloudinary!",
+                color=discord.Color.green()
+            )
+            embed.add_field(name="Team", value=team_name, inline=True)
+            embed.add_field(name="Tournament", value=tournament_data['name'], inline=True)
+            embed.set_image(url=logo_url)
+            
+            if not empirical:
+                uploader_link = await fetch_player_link(self.bot, interaction.user.id, interaction.guild)
+                embed.add_field(name=f"{action} By", value=uploader_link, inline=False)
+            
+            await interaction.followup.send(embed=embed, ephemeral=True)
         
         except Exception as e:
-            log.error(f"❌ Error uploading logo: {e}")
+            log.error(f"❌ Error setting logo: {e}")
             await interaction.followup.send(
                 embed=discord.Embed(
                     title="❌ Error",
@@ -1158,12 +1348,15 @@ class TeamCog(commands.Cog):
                 ),
                 ephemeral=True
             )
+        finally:
+            if temp_path and os.path.exists(temp_path):
+                os.remove(temp_path)
     
     # ═════════════════════════════════════════════════════════════════════════
-    # /team-update-logo
+    # /team-announce
     # ═════════════════════════════════════════════════════════════════════════
     
-    @app_commands.command(name="team-update-logo", description="Update team logo from URL or attachment")
+    @app_commands.command(name="team-announce", description="Announce a team in the teams channel (Tournament Admin only)")
     @app_commands.describe(
         team_name="Team name",
         tournament="Tournament name or initials (defaults to active)",
@@ -1171,45 +1364,18 @@ class TeamCog(commands.Cog):
     )
     @app_commands.autocomplete(tournament=tournament_name_autocomplete)
     @app_commands.autocomplete(team_name=team_name_autocomplete)
-    async def team_update_logo(
+    async def team_announce(
         self,
         interaction: discord.Interaction,
         team_name: str,
         tournament: Optional[str] = None,
         empirical: Optional[bool] = True
     ):
-        """Update a team's logo from an attached image file."""
+        """Announce a team in the teams channel (updates category)."""
         
         await interaction.response.defer(ephemeral=True)
         
         try:
-            # Check if user attached an image
-            if not interaction.message or not interaction.message.attachments:
-                await interaction.followup.send(
-                    embed=discord.Embed(
-                        title="❌ No Image Attached",
-                        description="Please attach an image file to upload.",
-                        color=discord.Color.red()
-                    ),
-                    ephemeral=True
-                )
-                return
-            
-            attachment = interaction.message.attachments[0]
-            
-            # Validate image type
-            if not attachment.content_type or not attachment.content_type.startswith('image/'):
-                await interaction.followup.send(
-                    embed=discord.Embed(
-                        title="❌ Invalid File Type",
-                        description="Please upload an image file (PNG, JPG, GIF, etc.).",
-                        color=discord.Color.red()
-                    ),
-                    ephemeral=True
-                )
-                return
-            
-            # Get tournament
             if tournament:
                 tournament_data = await get_tournament_or_raise(tournament, interaction.guild.id)
             else:
@@ -1217,11 +1383,24 @@ class TeamCog(commands.Cog):
             
             tournament_id = tournament_data['id']
             
+            # Check admin
+            is_admin = await is_tournament_admin(interaction.user.id, tournament_id) or await is_super_admin(interaction.user.id)
+            if not is_admin:
+                await interaction.followup.send(
+                    embed=discord.Embed(
+                        title="❌ Permission Denied",
+                        description="Only tournament admins can announce teams.",
+                        color=discord.Color.red()
+                    ),
+                    ephemeral=True
+                )
+                return
+            
             pool = get_pool()
             
             async with pool.acquire() as conn:
                 team = await conn.fetchrow(
-                    "SELECT id FROM teams WHERE name = $1 AND tournament_id = $2",
+                    "SELECT id, is_approved FROM teams WHERE name = $1 AND tournament_id = $2",
                     team_name, tournament_id
                 )
                 
@@ -1235,82 +1414,46 @@ class TeamCog(commands.Cog):
                         ephemeral=True
                     )
                     return
-            
-            # Download image to temp file
-            async with aiohttp.ClientSession() as session:
-                async with session.get(attachment.url) as resp:
-                    if resp.status != 200:
-                        raise Exception("Failed to download image")
-                    
-                    # Create temp file
-                    with tempfile.NamedTemporaryFile(delete=False, suffix=".png") as tmp:
-                        tmp.write(await resp.read())
-                        temp_path = tmp.name
-            
-            try:
-                # Upload to Cloudinary
-                public_id = f"team-{team['id']}-logo"
-                logo_url = await upload_image_to_cloudinary(
-                    temp_path,
-                    public_id,
-                    folder=f"tournament-{tournament_id}"
-                )
                 
-                # Update team in database
-                async with pool.acquire() as conn:
-                    await conn.execute(
-                        "UPDATE teams SET logo_url = $1 WHERE id = $2",
-                        logo_url, team['id']
+                if not team['is_approved']:
+                    await interaction.followup.send(
+                        embed=discord.Embed(
+                            title="❌ Team Not Approved",
+                            description=f"Team '{team_name}' must be approved before announcing.",
+                            color=discord.Color.red()
+                        ),
+                        ephemeral=True
                     )
-                
-                # Post to admin images channel
-                settings = await pool.fetchrow(
-                    "SELECT admin_image_channel_id FROM tournament_settings WHERE tournament_id = $1",
-                    tournament_id
-                )
-                
-                if settings and settings['admin_image_channel_id']:
-                    channel = self.bot.get_channel(settings['admin_image_channel_id'])
-                    if channel:
-                        admin_link = await fetch_player_link(self.bot, interaction.user.id, interaction.guild)
-                        embed = discord.Embed(
-                            title=f"🖼️ {team_name} Logo Updated",
-                            color=discord.Color.blue()
-                        )
-                        embed.add_field(name="Team", value=team_name, inline=True)
-                        embed.add_field(name="Tournament", value=tournament_data['name'], inline=True)
-                        embed.add_field(name="Updated By", value=admin_link, inline=True)
-                        embed.set_image(url=logo_url)
-                        
-                        try:
-                            await channel.send(embed=embed)
-                        except Exception as e:
-                            log.warning(f"Could not post to admin images channel: {e}")
-                
-                log.info(f"✅ Updated logo for team {team_name}")
-                
+                    return
+            
+            success = await announce_team(self.bot, interaction.guild, tournament_id, team['id'])
+            
+            if success:
                 embed = discord.Embed(
-                    title="✅ Logo Updated",
-                    description=f"Logo for **{team_name}** has been updated on Cloudinary!",
+                    title="✅ Team Announced",
+                    description=f"**{team_name}** has been announced in the teams channel!",
                     color=discord.Color.green()
                 )
                 embed.add_field(name="Team", value=team_name, inline=True)
                 embed.add_field(name="Tournament", value=tournament_data['name'], inline=True)
-                embed.set_thumbnail(url=logo_url)
                 
                 if not empirical:
-                    updater_link = await fetch_player_link(self.bot, interaction.user.id, interaction.guild)
-                    embed.add_field(name="Updated By", value=updater_link, inline=False)
+                    admin_link = await fetch_player_link(self.bot, interaction.user.id, interaction.guild)
+                    embed.add_field(name="Announced By", value=admin_link, inline=False)
                 
                 await interaction.followup.send(embed=embed, ephemeral=True)
-            
-            finally:
-                # Clean up temp file
-                if os.path.exists(temp_path):
-                    os.remove(temp_path)
+            else:
+                await interaction.followup.send(
+                    embed=discord.Embed(
+                        title="❌ Announcement Failed",
+                        description="Teams channel not found for this tournament. Make sure the tournament was created with the latest setup.",
+                        color=discord.Color.red()
+                    ),
+                    ephemeral=True
+                )
         
         except Exception as e:
-            log.error(f"❌ Error updating logo: {e}")
+            log.error(f"❌ Error announcing team: {e}")
             await interaction.followup.send(
                 embed=discord.Embed(
                     title="❌ Error",

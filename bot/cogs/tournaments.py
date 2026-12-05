@@ -553,6 +553,24 @@ class TournamentCog(commands.Cog):
                     """,
                     tournament_id, user.id, interaction.user.id
                 )
+                
+                # Get admin role ID
+                admin_role_id = await conn.fetchval(
+                    "SELECT admin_role_id FROM tournament_settings WHERE tournament_id = $1",
+                    tournament_id
+                )
+            
+            # Assign the tournament admin role in Discord
+            role_assigned = False
+            if admin_role_id:
+                admin_role = interaction.guild.get_role(admin_role_id)
+                member = interaction.guild.get_member(user.id)
+                if admin_role and member:
+                    try:
+                        await member.add_roles(admin_role, reason=f"Tournament admin for {tournament_data['name']}")
+                        role_assigned = True
+                    except Exception as e:
+                        log.warning(f"Could not assign admin role: {e}")
             
             log.info(f"✅ Added {user.name} as admin for tournament {tournament_data['name']}")
             
@@ -563,6 +581,7 @@ class TournamentCog(commands.Cog):
             )
             embed.add_field(name="Tournament", value=tournament_data['name'], inline=True)
             embed.add_field(name="Admin", value=user.mention, inline=True)
+            embed.add_field(name="Role", value="✅ Assigned" if role_assigned else "⚠️ Not assigned", inline=True)
             
             if not empirical:
                 admin_link = await fetch_player_link(self.bot, interaction.user.id, interaction.guild)
@@ -629,6 +648,24 @@ class TournamentCog(commands.Cog):
                     "DELETE FROM tournament_admins WHERE tournament_id = $1 AND user_id = $2",
                     tournament_id, user.id
                 )
+                
+                # Get admin role ID
+                admin_role_id = await conn.fetchval(
+                    "SELECT admin_role_id FROM tournament_settings WHERE tournament_id = $1",
+                    tournament_id
+                )
+            
+            # Remove the tournament admin role in Discord
+            role_removed = False
+            if admin_role_id:
+                admin_role = interaction.guild.get_role(admin_role_id)
+                member = interaction.guild.get_member(user.id)
+                if admin_role and member:
+                    try:
+                        await member.remove_roles(admin_role, reason=f"Removed as tournament admin for {tournament_data['name']}")
+                        role_removed = True
+                    except Exception as e:
+                        log.warning(f"Could not remove admin role: {e}")
             
             log.info(f"✅ Removed {user.name} as admin for tournament {tournament_data['name']}")
             
@@ -639,6 +676,7 @@ class TournamentCog(commands.Cog):
             )
             embed.add_field(name="Tournament", value=tournament_data['name'], inline=True)
             embed.add_field(name="Removed Admin", value=user.mention, inline=True)
+            embed.add_field(name="Role", value="✅ Removed" if role_removed else "⚠️ Not held", inline=True)
             
             if not empirical:
                 admin_link = await fetch_player_link(self.bot, interaction.user.id, interaction.guild)

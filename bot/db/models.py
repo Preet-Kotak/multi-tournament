@@ -1,4 +1,4 @@
-"""
+"""  """"""
 Database Schema for Multi-Tournament System
 
 All tables and columns use IF NOT EXISTS / ADD COLUMN IF NOT EXISTS,
@@ -63,6 +63,7 @@ async def setup_schema() -> None:
                 admin_chat_channel_id   BIGINT,
                 announcements_channel_id BIGINT,
                 results_channel_id      BIGINT,
+                teams_channel_id        BIGINT,
 
                 -- Roles
                 admin_role_id           BIGINT,
@@ -86,7 +87,14 @@ async def setup_schema() -> None:
         await conn.execute("""
             ALTER TABLE tournament_settings
                 ADD COLUMN IF NOT EXISTS min_team_members INTEGER,
-                ADD COLUMN IF NOT EXISTS max_team_members INTEGER;
+                ADD COLUMN IF NOT EXISTS max_team_members INTEGER,
+                ADD COLUMN IF NOT EXISTS teams_channel_id  BIGINT;
+        """)
+
+        await conn.execute("""
+            ALTER TABLE teams
+                ADD COLUMN IF NOT EXISTS channel_id BIGINT,
+                ADD COLUMN IF NOT EXISTS role_id BIGINT;
         """)
 
         await conn.execute("""
@@ -147,14 +155,42 @@ async def setup_schema() -> None:
         """)
 
         # ─────────────────────────────────────────────────────────────────────
+        # player_timezones
+        # ─────────────────────────────────────────────────────────────────────
+        await conn.execute("""
+            CREATE TABLE IF NOT EXISTS player_timezones (
+                user_id                 BIGINT PRIMARY KEY,
+                timezone_offset_minutes INTEGER NOT NULL DEFAULT 0,
+                timezone_display        VARCHAR(10) NOT NULL DEFAULT 'UTC',
+                updated_at              TIMESTAMP DEFAULT NOW()
+            );
+        """)
+
+        # ─────────────────────────────────────────────────────────────────────
+        # matches columns
+        # ─────────────────────────────────────────────────────────────────────
+        await conn.execute("""
+            ALTER TABLE matches
+                ADD COLUMN IF NOT EXISTS match_channel_id BIGINT,
+                ADD COLUMN IF NOT EXISTS embed_message_id BIGINT,
+                ADD COLUMN IF NOT EXISTS scheduled_time   TIMESTAMP,
+                ADD COLUMN IF NOT EXISTS completed_at     TIMESTAMP,
+                ADD COLUMN IF NOT EXISTS scoreboard_message_id BIGINT,
+                ADD COLUMN IF NOT EXISTS scoreboard_channel_id BIGINT;
+        """)
+
+        # ─────────────────────────────────────────────────────────────────────
         # Indexes on existing tables
         # ─────────────────────────────────────────────────────────────────────
         for table in ("teams", "matches", "district_scores", "attacks",
                       "player_district_stats", "bases", "qualifier_scores"):
-            await conn.execute(f"""
-                CREATE INDEX IF NOT EXISTS idx_{table}_tournament
-                    ON {table}(tournament_id);
-            """)
+            try:
+                await conn.execute(f"""
+                    CREATE INDEX IF NOT EXISTS idx_{table}_tournament
+                        ON {table}(tournament_id);
+                """)
+            except Exception as e:
+                log.info(f"  ○ Skipped index on {table}: {e}")
 
         # ─────────────────────────────────────────────────────────────────────
         # Views
@@ -208,6 +244,17 @@ async def setup_schema() -> None:
             log.info(f"  ✓ Super admins synced — total: {count}")
         else:
             log.warning("  ⚠ No ADMIN_IDS in config")
+
+        # ─────────────────────────────────────────────────────────────────────
+        # matches — columns added in Phase 4
+        # ─────────────────────────────────────────────────────────────────────
+        await conn.execute("""
+            ALTER TABLE matches
+                ADD COLUMN IF NOT EXISTS match_channel_id BIGINT,
+                ADD COLUMN IF NOT EXISTS embed_message_id BIGINT,
+                ADD COLUMN IF NOT EXISTS scheduled_time   TIMESTAMP,
+                ADD COLUMN IF NOT EXISTS completed_at     TIMESTAMP;
+        """)
 
         log.info("✅ Database schema ready.")
 

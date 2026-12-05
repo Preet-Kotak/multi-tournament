@@ -173,9 +173,13 @@ async def create_tournament_infrastructure(
             reason="Tournament results"
         )
         
-        log.info(f"  ✓ Created updates category with 2 channels")
+        teams_channel = await guild.create_text_channel(
+            name="teams",
+            category=updates_category,
+            reason="Team announcements"
+        )
         
-        log.info(f"  ✓ Created updates category with 2 channels")
+        log.info(f"  ✓ Created updates category with 3 channels")
         
         # ═════════════════════════════════════════════════════════════════════
         # Store Infrastructure IDs in Database
@@ -195,8 +199,11 @@ async def create_tournament_infrastructure(
                     teams_category_id = $6,
                     updates_category_id = $7,
                     admin_role_id = $8,
-                    participant_role_id = $9
-                WHERE tournament_id = $10
+                    participant_role_id = $9,
+                    teams_channel_id = $10,
+                    announcements_channel_id = $11,
+                    results_channel_id = $12
+                WHERE tournament_id = $13
             """,
                 admin_category.id,
                 admin_log_channel.id,
@@ -207,6 +214,9 @@ async def create_tournament_infrastructure(
                 updates_category.id,
                 admin_role.id,
                 participant_role.id,
+                teams_channel.id,
+                matches_channel.id,
+                results_channel.id,
                 tournament_id
             )
         
@@ -220,6 +230,7 @@ async def create_tournament_infrastructure(
             "participant_role_id": participant_role.id,
             "admin_log_channel_id": admin_log_channel.id,
             "admin_images_channel_id": admin_images_channel.id,
+            "teams_channel_id": teams_channel.id,
         }
     
     except Exception as e:
