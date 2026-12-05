@@ -42,7 +42,7 @@ async def match_autocomplete(
                 SELECT id FROM tournaments
                 WHERE server_id = $1 AND is_deleted = FALSE
                     AND status IN ('registration','qualifier','active','paused')
-                ORDER BY status DESC LIMIT 1
+                ORDER BY CASE status WHEN 'registration' THEN 1 WHEN 'qualifier' THEN 2 WHEN 'active' THEN 3 WHEN 'paused' THEN 4 END ASC LIMIT 1
             """, interaction.guild.id)
 
         if not tournament:

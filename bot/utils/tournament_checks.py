@@ -262,7 +262,7 @@ async def tournament_name_autocomplete(
             WHERE server_id = $1 
                 AND is_deleted = FALSE
                 AND (LOWER(name) LIKE LOWER($2) OR LOWER(initials) LIKE LOWER($2))
-            ORDER BY status DESC, created_at DESC
+            ORDER BY CASE status WHEN 'registration' THEN 1 WHEN 'qualifier' THEN 2 WHEN 'active' THEN 3 WHEN 'paused' THEN 4 END ASC, created_at DESC
             LIMIT 25
         """, interaction.guild.id, f"{current}%")
     
@@ -294,7 +294,7 @@ async def team_name_autocomplete(
                 WHERE server_id = $1 
                     AND status IN ('registration', 'qualifier', 'active', 'paused')
                     AND is_deleted = FALSE
-                ORDER BY status DESC
+                ORDER BY CASE status WHEN 'registration' THEN 1 WHEN 'qualifier' THEN 2 WHEN 'active' THEN 3 WHEN 'paused' THEN 4 END ASC
                 LIMIT 1
             """, interaction.guild.id)
         

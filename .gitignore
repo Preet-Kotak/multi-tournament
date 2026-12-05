@@ -4,9 +4,9 @@
 # Scripts — contain hardcoded keys/credentials
 scripts/
 
-# Loose legacy files
-db_models_multi_tournament.py
-stats.py
+# Loose legacy files (root only)
+/db_models_multi_tournament.py
+/stats.py
 
 # Markdown docs
 *.md

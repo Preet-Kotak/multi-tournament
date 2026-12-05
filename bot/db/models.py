@@ -193,6 +193,26 @@ async def setup_schema() -> None:
                 log.info(f"  ○ Skipped index on {table}: {e}")
 
         # ─────────────────────────────────────────────────────────────────────
+        # qualifier_scores — one score per team per district (for upserts)
+        # ─────────────────────────────────────────────────────────────────────
+        try:
+            # Remove duplicates (keep the latest submission per team/district)
+            await conn.execute("""
+                DELETE FROM qualifier_scores qs
+                WHERE qs.id NOT IN (
+                    SELECT DISTINCT ON (team_id, district) id
+                    FROM qualifier_scores
+                    ORDER BY team_id, district, submitted_at DESC
+                );
+            """)
+            await conn.execute("""
+                CREATE UNIQUE INDEX IF NOT EXISTS idx_qualifier_scores_team_district
+                    ON qualifier_scores(team_id, district);
+            """)
+        except Exception as e:
+            log.info(f"  ○ qualifier_scores dedupe/index skipped: {e}")
+
+        # ─────────────────────────────────────────────────────────────────────
         # Views
         # ─────────────────────────────────────────────────────────────────────
         await conn.execute("DROP VIEW IF EXISTS qualifier_scores_visible CASCADE;")
