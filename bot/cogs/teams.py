@@ -280,7 +280,7 @@ class AnnounceTeamView(discord.ui.View):
     
     @discord.ui.button(label="📣 Announce Team", style=discord.ButtonStyle.green)
     async def announce_button(self, interaction: discord.Interaction, button: discord.ui.Button):
-        await interaction.response.defer(ephemeral=empirical)
+        await interaction.response.defer(ephemeral=True)
         
         # Permission check: tournament admin or super admin only
         is_admin = await is_tournament_admin(interaction.user.id, self.tournament_id) or await is_super_admin(interaction.user.id)
@@ -355,7 +355,7 @@ class TeamCog(commands.Cog):
             
             tournament_id = tournament_data['id']
             
-            
+        
             pool = get_pool()
             
             # Build member list from provided optional members
