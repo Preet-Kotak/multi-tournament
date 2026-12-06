@@ -205,6 +205,42 @@ async def setup_schema() -> None:
             log.info(f"  ○ district_scores unique index skipped: {e}")
 
         # ─────────────────────────────────────────────────────────────────────
+        # player_district_stats — unique constraint for ON CONFLICT upserts
+        # ─────────────────────────────────────────────────────────────────────
+        try:
+            await conn.execute("""
+                CREATE UNIQUE INDEX IF NOT EXISTS idx_player_district_stats_player_match_district
+                    ON player_district_stats(player_id, match_id, district);
+            """)
+            log.info("  ✓ player_district_stats unique index ready")
+        except Exception as e:
+            log.info(f"  ○ player_district_stats unique index skipped: {e}")
+
+        # ─────────────────────────────────────────────────────────────────────
+        # player_timezones — unique constraint on user_id
+        # ─────────────────────────────────────────────────────────────────────
+        try:
+            await conn.execute("""
+                CREATE UNIQUE INDEX IF NOT EXISTS idx_player_timezones_user_id
+                    ON player_timezones(user_id);
+            """)
+            log.info("  ✓ player_timezones unique index ready")
+        except Exception as e:
+            log.info(f"  ○ player_timezones unique index skipped: {e}")
+
+        # ─────────────────────────────────────────────────────────────────────
+        # settings — unique constraint on key
+        # ─────────────────────────────────────────────────────────────────────
+        try:
+            await conn.execute("""
+                CREATE UNIQUE INDEX IF NOT EXISTS idx_settings_key
+                    ON settings(key);
+            """)
+            log.info("  ✓ settings unique index ready")
+        except Exception as e:
+            log.info(f"  ○ settings unique index skipped: {e}")
+
+        # ─────────────────────────────────────────────────────────────────────
         # qualifier_scores — one score per team per district (for upserts)
         # ─────────────────────────────────────────────────────────────────────
         try:
