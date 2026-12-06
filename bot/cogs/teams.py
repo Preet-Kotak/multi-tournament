@@ -90,7 +90,7 @@ class ApproveTeamView(discord.ui.View):
             
             # Get settings (category, participant role)
             settings = await pool.fetchrow(
-                "SELECT teams_category_id, participant_role_id FROM tournament_settings WHERE tournament_id = $1",
+                "SELECT teams_category_id, participant_role_id, admin_role_id FROM tournament_settings WHERE tournament_id = $1",
                 self.tournament_id
             )
             
@@ -154,7 +154,13 @@ class ApproveTeamView(discord.ui.View):
                     if team_role:
                         overwrites[team_role] = discord.PermissionOverwrite(view_channel=True, send_messages=True)
                     if participant_role:
-                        overwrites[participant_role] = discord.PermissionOverwrite(view_channel=True, send_messages=True)
+                        overwrites[participant_role] = discord.PermissionOverwrite(view_channel=False)
+                    
+                    # Give tournament admins access to team channels
+                    if settings.get('admin_role_id'):
+                        admin_role = self.guild.get_role(settings['admin_role_id'])
+                        if admin_role:
+                            overwrites[admin_role] = discord.PermissionOverwrite(view_channel=True, send_messages=True, manage_messages=True)
                     
                     team_channel = await self.guild.create_text_channel(
                         name=team_channel_name,
@@ -959,6 +965,36 @@ class TeamCog(commands.Cog):
                 )
                 
                 log.info(f"✅ Added {user.name} to team {team_name} as {role}")
+                
+                # Get team role and participant role
+                team_data = await conn.fetchrow(
+                    "SELECT role_id, is_approved FROM teams WHERE id = $1",
+                    team_id
+                )
+                
+                settings = await conn.fetchrow(
+                    "SELECT participant_role_id FROM tournament_settings WHERE tournament_id = $1",
+                    tournament_id
+                )
+            
+            # Assign Discord roles if team is approved
+            if team_data and team_data['is_approved']:
+                member = interaction.guild.get_member(user.id)
+                if member:
+                    try:
+                        # Add team role
+                        if team_data['role_id']:
+                            team_role = interaction.guild.get_role(team_data['role_id'])
+                            if team_role:
+                                await member.add_roles(team_role, reason=f"Added to team {team_name}")
+                        
+                        # Add participant role
+                        if settings and settings['participant_role_id']:
+                            participant_role = interaction.guild.get_role(settings['participant_role_id'])
+                            if participant_role:
+                                await member.add_roles(participant_role, reason=f"Participant in {tournament_data['name']}")
+                    except Exception as e:
+                        log.warning(f"Could not assign roles to {user.name}: {e}")
             
             embed = discord.Embed(
                 title="✅ Member Added",

@@ -108,7 +108,7 @@ async def create_tournament_infrastructure(
             reason=f"Match infrastructure for {tournament_name}"
         )
         
-        # Set permissions: participants can see
+        # Set permissions: participants can see, admins have full access
         await matches_category.set_permissions(
             guild.default_role,
             view_channel=False
@@ -117,6 +117,13 @@ async def create_tournament_infrastructure(
             participant_role,
             view_channel=True,
             send_messages=True
+        )
+        await matches_category.set_permissions(
+            admin_role,
+            view_channel=True,
+            send_messages=True,
+            manage_messages=True,
+            manage_channels=True
         )
         
         log.info(f"  ✓ Created matches category (no channels - managed by bot)")
@@ -128,7 +135,7 @@ async def create_tournament_infrastructure(
             reason=f"Team infrastructure for {tournament_name}"
         )
         
-        # Set permissions: participants can see
+        # Set permissions: participants can see, admins have full access
         await teams_category.set_permissions(
             guild.default_role,
             view_channel=False
@@ -137,6 +144,13 @@ async def create_tournament_infrastructure(
             participant_role,
             view_channel=True,
             send_messages=True
+        )
+        await teams_category.set_permissions(
+            admin_role,
+            view_channel=True,
+            send_messages=True,
+            manage_messages=True,
+            manage_channels=True
         )
         
         log.info(f"  ✓ Created teams category (no channels - managed by bot)")
