@@ -193,6 +193,18 @@ async def setup_schema() -> None:
                 log.info(f"  ○ Skipped index on {table}: {e}")
 
         # ─────────────────────────────────────────────────────────────────────
+        # district_scores — unique constraint for ON CONFLICT upserts
+        # ─────────────────────────────────────────────────────────────────────
+        try:
+            await conn.execute("""
+                CREATE UNIQUE INDEX IF NOT EXISTS idx_district_scores_match_team_district
+                    ON district_scores(match_id, team_id, district);
+            """)
+            log.info("  ✓ district_scores unique index ready")
+        except Exception as e:
+            log.info(f"  ○ district_scores unique index skipped: {e}")
+
+        # ─────────────────────────────────────────────────────────────────────
         # qualifier_scores — one score per team per district (for upserts)
         # ─────────────────────────────────────────────────────────────────────
         try:
