@@ -42,7 +42,7 @@ class ApproveTeamView(discord.ui.View):
     async def approve_button(self, interaction: discord.Interaction, button: discord.ui.Button):
         """Approve team, create channel and roles, assign to members."""
         
-        await interaction.response.defer(ephemeral=empirical)
+        await interaction.response.defer(ephemeral=True)
         
         try:
             pool = get_pool()
