@@ -27,6 +27,7 @@ from bot.utils import (
 from bot.utils.constants import DISTRICT_NAMES, resolve_district
 from bot.utils.discord_helpers import fetch_player_link
 from bot.utils.text_formatting import to_sans_serif_bold
+from bot.utils.cache import cached_autocomplete
 
 log = logging.getLogger(__name__)
 
@@ -35,11 +36,12 @@ log = logging.getLogger(__name__)
 # Autocomplete
 # ─────────────────────────────────────────────────────────────────────────────
 
+@cached_autocomplete('districts', ttl_seconds=300)
 async def district_autocomplete(
     interaction: discord.Interaction,
     current: str,
 ) -> list[app_commands.Choice[str]]:
-    """District names, filtered by the tournament's enabled districts."""
+    """District names, filtered by the tournament's enabled districts. Cached for 5 minutes."""
     pool = get_pool()
     try:
         async with pool.acquire() as conn:
@@ -74,6 +76,8 @@ async def district_autocomplete(
 
 def match_autocomplete_factory(allowed_statuses: tuple):
     """Build a match autocomplete limited to given statuses in the server's tournament."""
+    
+    @cached_autocomplete(f'matches_{"_".join(allowed_statuses)}', ttl_seconds=30)
     async def autocomplete(interaction: discord.Interaction, current: str) -> list[app_commands.Choice[str]]:
         pool = get_pool()
         try:
@@ -117,6 +121,8 @@ def match_autocomplete_factory(allowed_statuses: tuple):
 
 def match_autocomplete_factory_global(allowed_statuses: tuple):
     """Build a match autocomplete (cross-server) limited to given statuses."""
+    
+    @cached_autocomplete(f'matches_global_{"_".join(allowed_statuses)}', ttl_seconds=30)
     async def autocomplete(interaction: discord.Interaction, current: str) -> list[app_commands.Choice[str]]:
         pool = get_pool()
         try:
@@ -148,11 +154,12 @@ active_match_autocomplete = match_autocomplete_factory(('active',))
 active_or_completed_match_autocomplete = match_autocomplete_factory(('active', 'completed'))
 
 
+@cached_autocomplete('teams_in_match', ttl_seconds=60)
 async def team_in_match_autocomplete(
     interaction: discord.Interaction,
     current: str,
 ) -> list[app_commands.Choice[str]]:
-    """Teams in the server's tournament (for the team parameter)."""
+    """Teams in the server's tournament (for the team parameter). Cached for 60 seconds."""
     pool = get_pool()
     try:
         async with pool.acquire() as conn:

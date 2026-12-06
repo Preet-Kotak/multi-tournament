@@ -8,6 +8,9 @@ import sys
 import os
 import asyncio
 import logging
+import aiohttp
+import http.server
+import threading
 
 # Add parent directory to path for imports
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -16,9 +19,10 @@ import discord
 from discord.ext import commands
 from discord import app_commands
 
-from bot.config import DISCORD_TOKEN, DATABASE_URL, LOG_LEVEL
+from bot.config import DISCORD_TOKEN, DATABASE_URL, LOG_LEVEL, PORT, RENDER_URL, KEEPALIVE_INTERVAL
 from bot.db import init_db, close_db, setup_schema
 from bot.services.cloudinary_service import init_cloudinary
+from bot.utils.cache import start_cleanup_task
 
 # Configure logging
 logging.basicConfig(
@@ -177,11 +181,57 @@ class TournamentManagerBot(commands.Bot):
             log.error(f"Failed to send error response: {e}")
 
 
+def start_http_server_sync(port: int):
+    """Start a simple HTTP server for Render health checks."""
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b"Bot is alive!")
+        
+        def log_message(self, *args):
+            pass  # Suppress HTTP logs
+    
+    server = http.server.HTTPServer(("0.0.0.0", port), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    log.info(f"🌐 HTTP server started on port {port}")
+
+
+async def self_ping():
+    """Self-ping to keep Render service awake."""
+    if not RENDER_URL:
+        log.info("⏭️  RENDER_URL not set — self-ping disabled.")
+        return
+    
+    # Wait 30 seconds before first ping
+    await asyncio.sleep(30)
+    
+    async with aiohttp.ClientSession() as session:
+        while True:
+            try:
+                async with session.get(
+                    f"{RENDER_URL}/health",
+                    timeout=aiohttp.ClientTimeout(total=10),
+                ) as resp:
+                    log.debug(f"🏓 Keepalive ping → {resp.status}")
+            except Exception as exc:
+                log.warning(f"⚠️  Keepalive ping failed: {exc}")
+            
+            await asyncio.sleep(KEEPALIVE_INTERVAL)
+
+
 async def main():
     """Main async entry point."""
     log.info("🚀 Starting Tournament Manager Bot...")
     
     bot = TournamentManagerBot()
+    
+    # Start self-ping keepalive task
+    asyncio.create_task(self_ping())
+    
+    # Start cache cleanup task
+    asyncio.create_task(start_cleanup_task())
     
     try:
         async with bot:
@@ -195,6 +245,10 @@ async def main():
 
 
 if __name__ == "__main__":
+    # Start HTTP server for Render health checks
+    if PORT:
+        start_http_server_sync(PORT)
+    
     try:
         asyncio.run(main())
     except KeyboardInterrupt:

@@ -10,6 +10,7 @@ from discord import app_commands
 from functools import wraps
 import logging
 from bot.db import is_tournament_admin, is_super_admin, get_pool
+from bot.utils.cache import cached_autocomplete
 
 log = logging.getLogger(__name__)
 
@@ -259,6 +260,7 @@ async def super_admin_check_or_raise(user_id: int) -> None:
 # Autocomplete Functions
 # ═════════════════════════════════════════════════════════════════════════════
 
+@cached_autocomplete('tournaments_server', ttl_seconds=60)
 async def tournament_name_autocomplete(
     interaction: discord.Interaction,
     current: str,
@@ -267,6 +269,7 @@ async def tournament_name_autocomplete(
     Autocomplete for tournament name/initials.
     
     Returns list of tournaments matching current input.
+    Cached for 60 seconds per server.
     """
     pool = get_pool()
     
@@ -289,6 +292,7 @@ async def tournament_name_autocomplete(
     ]
 
 
+@cached_autocomplete('tournaments_global', ttl_seconds=60)
 async def tournament_name_autocomplete_global(
     interaction: discord.Interaction,
     current: str,
@@ -296,6 +300,7 @@ async def tournament_name_autocomplete_global(
     """
     Autocomplete for tournament name/initials — searches ALL servers.
     Used by read-only stat commands so users can query any tournament.
+    Cached for 60 seconds globally.
     """
     pool = get_pool()
     async with pool.acquire() as conn:
@@ -322,6 +327,7 @@ async def tournament_name_autocomplete_global(
     ]
 
 
+@cached_autocomplete('teams', ttl_seconds=60)
 async def team_name_autocomplete(
     interaction: discord.Interaction,
     current: str,
@@ -330,6 +336,7 @@ async def team_name_autocomplete(
     Autocomplete for team names.
     
     Returns list of teams matching current input in active tournament.
+    Cached for 60 seconds per server.
     """
     pool = get_pool()
     
