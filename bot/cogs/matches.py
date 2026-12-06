@@ -574,7 +574,7 @@ class MatchCog(commands.Cog):
                     except Exception as e:
                         log.warning(f"Could not post result embed: {e}")
 
-            # Also announce the winner in the results channel
+            # Edit the scoreboard message to show winner — no separate send
             async with pool.acquire() as conn:
                 res_settings = await conn.fetchrow(
                     "SELECT results_channel_id FROM tournament_settings WHERE tournament_id = $1",
@@ -582,19 +582,20 @@ class MatchCog(commands.Cog):
                 )
             if res_settings and res_settings['results_channel_id']:
                 results_channel = self.bot.get_channel(res_settings['results_channel_id'])
-                if results_channel and winner:
-                    win_embed = discord.Embed(
-                        title="🏆 Match Result",
-                        description=f"**{to_sans_serif_bold(winner['name'])}** won!\n\n"
-                                    f"{t1['name']}: {t1_stars}⭐ {t1_pct}%\n"
-                                    f"{t2['name']}: {t2_stars}⭐ {t2_pct}%",
-                        color=discord.Color.gold()
-                    )
-                    win_embed.add_field(name="Match ID", value=f"#{match_id}", inline=True)
+                if results_channel and match['scoreboard_message_id']:
                     try:
-                        await results_channel.send(embed=win_embed)
+                        msg = await results_channel.fetch_message(match['scoreboard_message_id'])
+                        if msg and msg.embeds:
+                            edited_embed = msg.embeds[0]
+                            if winner:
+                                edited_embed.color = discord.Color.gold()
+                                edited_embed.set_footer(text=f"🏆 {winner['name']} won! — {winner_stars}⭐ {winner_pct}%")
+                            else:
+                                edited_embed.color = discord.Color.greyple()
+                                edited_embed.set_footer(text="🤝 Match ended in a tie!")
+                            await msg.edit(embed=edited_embed)
                     except Exception as e:
-                        log.warning(f"Could not post winner announcement: {e}")
+                        log.warning(f"Could not edit scoreboard with result: {e}")
 
             embed = discord.Embed(
                 title="✅ Match Ended",
