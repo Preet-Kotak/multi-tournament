@@ -22,6 +22,7 @@ from bot.utils import (
 )
 from bot.utils.discord_helpers import fetch_player_link
 from bot.utils.text_formatting import to_bold_serif, to_sans_serif_bold
+from bot.utils.cache import cached_autocomplete
 
 log = logging.getLogger(__name__)
 
@@ -30,11 +31,12 @@ log = logging.getLogger(__name__)
 # Autocomplete
 # ─────────────────────────────────────────────────────────────────────────────
 
+@cached_autocomplete('matches_all', ttl_seconds=30)
 async def match_autocomplete(
     interaction: discord.Interaction,
     current: str,
 ) -> list[app_commands.Choice[str]]:
-    """Autocomplete for match IDs — shows {id}: team1 vs team2."""
+    """Autocomplete for match IDs — shows {id}: team1 vs team2. Cached for 30 seconds."""
     pool = get_pool()
     try:
         async with pool.acquire() as conn:

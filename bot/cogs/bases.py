@@ -34,6 +34,7 @@ from bot.utils.constants import DISTRICT_NAMES, get_district_from_link
 from bot.utils.discord_helpers import fetch_player_link
 from bot.utils.text_formatting import to_sans_serif_bold
 from bot.services.cloudinary_service import init_cloudinary, upload_image_to_cloudinary
+from bot.utils.cache import cached_autocomplete
 
 log = logging.getLogger(__name__)
 
@@ -48,11 +49,12 @@ REMIND_BEFORE_NORMAL_HOURS = 12  # Auto-reminder: 12h before normal matches
 # Autocomplete
 # ─────────────────────────────────────────────────────────────────────────────
 
+@cached_autocomplete('matches_pending_scheduled', ttl_seconds=30)
 async def pending_match_autocomplete(
     interaction: discord.Interaction,
     current: str,
 ) -> list[app_commands.Choice[str]]:
-    """Pending or scheduled matches in the server's tournament."""
+    """Pending or scheduled matches in the server's tournament. Cached for 30 seconds."""
     pool = get_pool()
     try:
         async with pool.acquire() as conn:

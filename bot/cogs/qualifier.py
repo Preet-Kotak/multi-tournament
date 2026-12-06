@@ -30,6 +30,7 @@ from bot.utils import (
 )
 from bot.utils.constants import DISTRICT_NAMES, resolve_district, QUALIFIER_DISTRICTS
 from bot.utils.text_formatting import to_sans_serif_bold
+from bot.utils.cache import cached_autocomplete
 
 log = logging.getLogger(__name__)
 
@@ -48,10 +49,12 @@ async def _is_admin(user_id: int, tournament_id: int) -> bool:
     return await is_tournament_admin(user_id, tournament_id) or await is_super_admin(user_id)
 
 
+@cached_autocomplete('qualifier_teams', ttl_seconds=60)
 async def team_autocomplete(
     interaction: discord.Interaction,
     current: str,
 ) -> list[app_commands.Choice[str]]:
+    """Team autocomplete for qualifier commands. Cached for 60 seconds."""
     pool = get_pool()
     try:
         async with pool.acquire() as conn:
