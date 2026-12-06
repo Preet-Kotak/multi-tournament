@@ -15,6 +15,7 @@ from bot.utils.tournament_checks import (
     admin_check_or_raise,
     super_admin_check_or_raise,
     tournament_name_autocomplete,
+    tournament_name_autocomplete_global,
     team_name_autocomplete,
 )
 
@@ -33,5 +34,6 @@ __all__ = [
     "admin_check_or_raise",
     "super_admin_check_or_raise",
     "tournament_name_autocomplete",
+    "tournament_name_autocomplete_global",
     "team_name_autocomplete",
 ]

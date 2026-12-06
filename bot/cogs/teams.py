@@ -42,7 +42,7 @@ class ApproveTeamView(discord.ui.View):
     async def approve_button(self, interaction: discord.Interaction, button: discord.ui.Button):
         """Approve team, create channel and roles, assign to members."""
         
-        await interaction.response.defer(ephemeral=True)
+        await interaction.response.defer(ephemeral=empirical)
         
         try:
             pool = get_pool()
@@ -274,7 +274,7 @@ class AnnounceTeamView(discord.ui.View):
     
     @discord.ui.button(label="📣 Announce Team", style=discord.ButtonStyle.green)
     async def announce_button(self, interaction: discord.Interaction, button: discord.ui.Button):
-        await interaction.response.defer(ephemeral=True)
+        await interaction.response.defer(ephemeral=empirical)
         
         # Permission check: tournament admin or super admin only
         is_admin = await is_tournament_admin(interaction.user.id, self.tournament_id) or await is_super_admin(interaction.user.id)
@@ -338,7 +338,7 @@ class TeamCog(commands.Cog):
     ):
         """Create a new team for a tournament."""
         
-        await interaction.response.defer(ephemeral=True)
+        await interaction.response.defer(ephemeral=empirical)
         
         try:
             # Get tournament
@@ -559,7 +559,7 @@ class TeamCog(commands.Cog):
     ):
         """List teams in a tournament."""
         
-        await interaction.response.defer(ephemeral=True)
+        await interaction.response.defer(ephemeral=empirical)
         
         try:
             # Get tournament
@@ -655,7 +655,7 @@ class TeamCog(commands.Cog):
     ):
         """Approve a team for participation."""
         
-        await interaction.response.defer(ephemeral=True)
+        await interaction.response.defer(ephemeral=empirical)
         
         try:
             # Get tournament
@@ -805,7 +805,7 @@ class TeamCog(commands.Cog):
     ):
         """Get detailed information about a team."""
         
-        await interaction.response.defer(ephemeral=True)
+        await interaction.response.defer(ephemeral=empirical)
         
         try:
             # Get tournament
@@ -900,7 +900,7 @@ class TeamCog(commands.Cog):
     ):
         """Add a member to a team roster."""
         
-        await interaction.response.defer(ephemeral=True)
+        await interaction.response.defer(ephemeral=empirical)
         
         try:
             # Get tournament
@@ -1009,7 +1009,7 @@ class TeamCog(commands.Cog):
     ):
         """Remove a member from a team roster."""
         
-        await interaction.response.defer(ephemeral=True)
+        await interaction.response.defer(ephemeral=empirical)
         
         try:
             # Get tournament
@@ -1095,7 +1095,7 @@ class TeamCog(commands.Cog):
     ):
         """View all members of a team."""
         
-        await interaction.response.defer(ephemeral=True)
+        await interaction.response.defer(ephemeral=empirical)
         
         try:
             # Get tournament
@@ -1204,7 +1204,7 @@ class TeamCog(commands.Cog):
     ):
         """Set or update a team's logo. Overwrites any existing logo."""
         
-        await interaction.response.defer(ephemeral=True)
+        await interaction.response.defer(ephemeral=empirical)
         
         temp_path = None
         try:
@@ -1373,7 +1373,7 @@ class TeamCog(commands.Cog):
     ):
         """Announce a team in the teams channel (updates category)."""
         
-        await interaction.response.defer(ephemeral=True)
+        await interaction.response.defer(ephemeral=empirical)
         
         try:
             if tournament:
@@ -1486,7 +1486,7 @@ class TeamCog(commands.Cog):
     ):
         """Delete a team (cascade deletes roster and matches)."""
         
-        await interaction.response.defer(ephemeral=True)
+        await interaction.response.defer(ephemeral=empirical)
         
         # Check if user is tournament admin or super admin
         try:

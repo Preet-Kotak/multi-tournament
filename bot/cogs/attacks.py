@@ -81,13 +81,14 @@ def match_autocomplete_factory(allowed_statuses: tuple):
                 tournament = await conn.fetchrow(
                     """SELECT id FROM tournaments
                        WHERE server_id = $1 AND is_deleted = FALSE
-                           AND status IN ('registration','qualifier','active','paused')
                        ORDER BY CASE status
                             WHEN 'registration' THEN 1
                             WHEN 'qualifier'   THEN 2
                             WHEN 'active'      THEN 3
                             WHEN 'paused'      THEN 4
-                        END ASC
+                            WHEN 'completed'   THEN 5
+                            ELSE 6
+                        END ASC, created_at DESC
                        LIMIT 1""",
                     interaction.guild.id,
                 )
@@ -114,6 +115,35 @@ def match_autocomplete_factory(allowed_statuses: tuple):
     return autocomplete
 
 
+def match_autocomplete_factory_global(allowed_statuses: tuple):
+    """Build a match autocomplete (cross-server) limited to given statuses."""
+    async def autocomplete(interaction: discord.Interaction, current: str) -> list[app_commands.Choice[str]]:
+        pool = get_pool()
+        try:
+            async with pool.acquire() as conn:
+                statuses = list(allowed_statuses)
+                # Search across ALL tournaments, show tournament initials in label
+                matches = await conn.fetch(
+                    """SELECT m.id, m.status, t1.name AS team1, t2.name AS team2, tour.initials
+                       FROM matches m
+                       JOIN teams t1 ON m.team1_id = t1.id
+                       JOIN teams t2 ON m.team2_id = t2.id
+                       JOIN tournaments tour ON m.tournament_id = tour.id
+                       WHERE tour.is_deleted = FALSE AND m.status = ANY($1::text[])
+                       ORDER BY m.id DESC LIMIT 25""",
+                    statuses,
+                )
+            choices = []
+            for m in matches:
+                label = f"#{m['id']}: {m['team1']} vs {m['team2']} [{m['initials']}] ({m['status']})"
+                if current.lower() in label.lower():
+                    choices.append(app_commands.Choice(name=label[:100], value=str(m['id'])))
+            return choices
+        except Exception:
+            return []
+    return autocomplete
+
+
 active_match_autocomplete = match_autocomplete_factory(('active',))
 active_or_completed_match_autocomplete = match_autocomplete_factory(('active', 'completed'))
 
@@ -129,13 +159,14 @@ async def team_in_match_autocomplete(
             tournament = await conn.fetchrow(
                 """SELECT id FROM tournaments
                    WHERE server_id = $1 AND is_deleted = FALSE
-                       AND status IN ('registration','qualifier','active','paused')
                    ORDER BY CASE status
                         WHEN 'registration' THEN 1
                         WHEN 'qualifier'   THEN 2
                         WHEN 'active'      THEN 3
                         WHEN 'paused'      THEN 4
-                    END ASC
+                        WHEN 'completed'   THEN 5
+                        ELSE 6
+                    END ASC, created_at DESC
                    LIMIT 1""",
                 interaction.guild.id,
             )
@@ -438,6 +469,7 @@ class AttacksCog(commands.Cog):
         attack2_percent="Percent after attack 2 (0-100)",
         attacker2="Player who did attack 2 (defaults to attacker1)",
         tournament="Tournament name or initials (defaults to active)",
+        empirical="Hide response? (default: True=hidden / False=public)",
     )
     @app_commands.autocomplete(
         match_id=active_match_autocomplete,
@@ -458,8 +490,9 @@ class AttacksCog(commands.Cog):
         attack2_percent: int,
         attacker2: Optional[discord.Member] = None,
         tournament: Optional[str] = None,
+        empirical: Optional[bool] = True,
     ):
-        await interaction.response.defer(ephemeral=True)
+        await interaction.response.defer(ephemeral=empirical)
         try:
             # Resolve tournament (parameter or active in server)
             tournament_data = await (get_tournament_or_raise(tournament, interaction.guild.id) if tournament
@@ -603,6 +636,7 @@ class AttacksCog(commands.Cog):
         district="The district",
         team="The attacking team",
         tournament="Tournament name or initials (defaults to active)",
+        empirical="Hide response? (default: True=hidden / False=public)",
     )
     @app_commands.autocomplete(
         match_id=active_or_completed_match_autocomplete,
@@ -617,6 +651,7 @@ class AttacksCog(commands.Cog):
         district: str,
         team: str,
         tournament: Optional[str] = None,
+        empirical: Optional[bool] = True,
     ):
         try:
             tournament_data = await (get_tournament_or_raise(tournament, interaction.guild.id) if tournament
@@ -690,6 +725,7 @@ class AttacksCog(commands.Cog):
         attack_number="Attack number (1 or 2)",
         new_attacker="The new attacker",
         tournament="Tournament name or initials (defaults to active)",
+        empirical="Hide response? (default: True=hidden / False=public)",
     )
     @app_commands.autocomplete(
         match_id=active_or_completed_match_autocomplete,
@@ -706,8 +742,9 @@ class AttacksCog(commands.Cog):
         attack_number: int,
         new_attacker: discord.Member,
         tournament: Optional[str] = None,
+        empirical: Optional[bool] = True,
     ):
-        await interaction.response.defer(ephemeral=True)
+        await interaction.response.defer(ephemeral=empirical)
         try:
             tournament_data = await (get_tournament_or_raise(tournament, interaction.guild.id) if tournament
                                      else get_active_tournament_or_raise(interaction.guild.id))

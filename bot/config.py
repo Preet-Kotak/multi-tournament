@@ -47,7 +47,10 @@ log.info(f"📋 Super Admin IDs from config: {ADMIN_IDS}")
 # Guild & Role IDs (Discord Server)
 # ═════════════════════════════════════════════════════════════════════════════
 
-GUILD_ID = int(os.getenv("GUILD_ID") or 0)
+_guild_ids_str = os.getenv("GUILD_ID", "")
+GUILD_IDS = [int(x.strip()) for x in _guild_ids_str.split(",") if x.strip().isdigit()]
+# Keep GUILD_ID as the first entry for any legacy references
+GUILD_ID = GUILD_IDS[0] if GUILD_IDS else 0
 PARTICIPANT_ROLE_ID = int(os.getenv("PARTICIPANT_ROLE_ID") or 0)
 
 # ═════════════════════════════════════════════════════════════════════════════

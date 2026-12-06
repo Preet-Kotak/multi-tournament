@@ -339,6 +339,7 @@ class BasesCog(commands.Cog):
         link="The base link (district is auto-detected)",
         screenshot="Screenshot of your base",
         team="(Admin only) Team to submit for",
+        empirical="Hide response? (default: True=hidden / False=public)",
     )
     @app_commands.autocomplete(match_id=pending_match_autocomplete)
     async def submit_base(
@@ -348,8 +349,9 @@ class BasesCog(commands.Cog):
         link: str,
         screenshot: discord.Attachment,
         team: Optional[str] = None,
+        empirical: Optional[bool] = True,
     ):
-        await interaction.response.defer(ephemeral=True)
+        await interaction.response.defer(ephemeral=empirical)
         try:
             # Must be an image
             if not screenshot.content_type or not screenshot.content_type.startswith("image/"):
@@ -472,6 +474,7 @@ class BasesCog(commands.Cog):
     @app_commands.describe(
         match_id="The match to view bases for",
         team="(Admin only) Team to view bases for",
+        empirical="Hide response? (default: True=hidden / False=public)",
     )
     @app_commands.autocomplete(match_id=pending_match_autocomplete)
     async def view_bases(
@@ -479,8 +482,9 @@ class BasesCog(commands.Cog):
         interaction: discord.Interaction,
         match_id: str,
         team: Optional[str] = None,
+        empirical: Optional[bool] = True,
     ):
-        await interaction.response.defer(ephemeral=True)
+        await interaction.response.defer(ephemeral=empirical)
         try:
             pool = get_pool()
             async with pool.acquire() as conn:
@@ -554,10 +558,11 @@ class BasesCog(commands.Cog):
     @app_commands.describe(
         match_id="The match",
         team="The team whose bases to send",
+        empirical="Hide response? (default: True=hidden / False=public)",
     )
     @app_commands.autocomplete(match_id=pending_match_autocomplete)
-    async def send_bases(self, interaction: discord.Interaction, match_id: str, team: str):
-        await interaction.response.defer(ephemeral=False)
+    async def send_bases(self, interaction: discord.Interaction, match_id: str, team: str, empirical: Optional[bool] = False):
+        await interaction.response.defer(ephemeral=empirical)
         try:
             pool = get_pool()
             async with pool.acquire() as conn:
@@ -738,10 +743,13 @@ class BasesCog(commands.Cog):
     # ═════════════════════════════════════════════════════════════════════════
 
     @app_commands.command(name="base-status", description="Check which bases are submitted (own team, or all matches as admin)")
-    @app_commands.describe(match_id="The match (required for non-admins)")
+    @app_commands.describe(
+        match_id="The match (required for non-admins)",
+        empirical="Hide response? (default: True=hidden / False=public)",
+    )
     @app_commands.autocomplete(match_id=pending_match_autocomplete)
-    async def base_status(self, interaction: discord.Interaction, match_id: Optional[str] = None):
-        await interaction.response.defer(ephemeral=True)
+    async def base_status(self, interaction: discord.Interaction, match_id: Optional[str] = None, empirical: Optional[bool] = True):
+        await interaction.response.defer(ephemeral=empirical)
         try:
             pool = get_pool()
 
@@ -862,9 +870,12 @@ class BasesCog(commands.Cog):
     # ═════════════════════════════════════════════════════════════════════════
 
     @app_commands.command(name="remind-bases", description="Remind teams with missing bases (Tournament Admin only)")
-    @app_commands.describe(team="(Optional) Remind only this team")
-    async def remind_bases(self, interaction: discord.Interaction, team: Optional[str] = None):
-        await interaction.response.defer(ephemeral=False)
+    @app_commands.describe(
+        team="(Optional) Remind only this team",
+        empirical="Hide response? (default: True=hidden / False=public)",
+    )
+    async def remind_bases(self, interaction: discord.Interaction, team: Optional[str] = None, empirical: Optional[bool] = False):
+        await interaction.response.defer(ephemeral=empirical)
         try:
             tournament_data = await get_active_tournament_or_raise(interaction.guild.id)
             tournament_id = tournament_data['id']
@@ -979,10 +990,13 @@ class BasesCog(commands.Cog):
     # ═════════════════════════════════════════════════════════════════════════
 
     @app_commands.command(name="reset-base-reminder", description="Reset the auto-reminder status for a match (Tournament Admin only)")
-    @app_commands.describe(match_id="The match to reset")
+    @app_commands.describe(
+        match_id="The match to reset",
+        empirical="Hide response? (default: True=hidden / False=public)",
+    )
     @app_commands.autocomplete(match_id=pending_match_autocomplete)
-    async def reset_base_reminder(self, interaction: discord.Interaction, match_id: str):
-        await interaction.response.defer(ephemeral=True)
+    async def reset_base_reminder(self, interaction: discord.Interaction, match_id: str, empirical: Optional[bool] = True):
+        await interaction.response.defer(ephemeral=empirical)
         try:
             pool = get_pool()
             async with pool.acquire() as conn:

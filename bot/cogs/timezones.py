@@ -238,7 +238,7 @@ class TimezoneCog(commands.Cog):
         user: Optional[discord.User] = None,
         empirical: Optional[bool] = True
     ):
-        await interaction.response.defer(ephemeral=True)
+        await interaction.response.defer(ephemeral=empirical)
         try:
             target = user if user else interaction.user
 
@@ -331,7 +331,7 @@ class TimezoneCog(commands.Cog):
         user: Optional[discord.User] = None,
         empirical: Optional[bool] = True
     ):
-        await interaction.response.defer(ephemeral=True)
+        await interaction.response.defer(ephemeral=empirical)
         try:
             target = user if user else interaction.user
             pool = get_pool()
@@ -392,7 +392,7 @@ class TimezoneCog(commands.Cog):
         tournament: Optional[str] = None,
         empirical: Optional[bool] = True
     ):
-        await interaction.response.defer(ephemeral=True)
+        await interaction.response.defer(ephemeral=empirical)
         try:
             tournament_data = await (get_tournament_or_raise(tournament, interaction.guild.id) if tournament
                                      else get_active_tournament_or_raise(interaction.guild.id))

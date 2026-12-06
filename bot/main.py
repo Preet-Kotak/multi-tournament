@@ -104,15 +104,16 @@ class TournamentManagerBot(commands.Bot):
         
         # Sync commands
         try:
-            from bot.config import GUILD_ID
-            if GUILD_ID:
-                # Sync to specific guild (instant)
-                guild = discord.Object(id=GUILD_ID)
-                self.tree.copy_global_to(guild=guild)
-                await self.tree.sync(guild=guild)
-                log.info(f"✅ Slash commands synced to guild {GUILD_ID}")
+            from bot.config import GUILD_IDS
+            if GUILD_IDS:
+                # Sync to each specified guild instantly
+                for gid in GUILD_IDS:
+                    guild = discord.Object(id=gid)
+                    self.tree.copy_global_to(guild=guild)
+                    await self.tree.sync(guild=guild)
+                    log.info(f"✅ Slash commands synced to guild {gid}")
             else:
-                # Sync globally (takes 1 hour)
+                # No guilds specified — sync globally (takes ~1 hour)
                 await self.tree.sync()
                 log.info("✅ Slash commands synced globally")
         except Exception as e:

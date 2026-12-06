@@ -227,6 +227,7 @@ class GlobalStatsCog(commands.Cog):
     @app_commands.describe(
         player="The player to look up",
         tournament="(Optional) Show only this tournament",
+        empirical="Hide response? (default: True=hidden / False=public)",
     )
     @app_commands.autocomplete(tournament=tournament_name_autocomplete)
     async def player_stats_global(
@@ -234,8 +235,9 @@ class GlobalStatsCog(commands.Cog):
         interaction: discord.Interaction,
         player: discord.Member,
         tournament: Optional[str] = None,
+        empirical: Optional[bool] = False,
     ):
-        await interaction.response.defer(ephemeral=False)
+        await interaction.response.defer(ephemeral=empirical)
         try:
             rows = await fetch_player_tournament_rows(player.id)
 
@@ -246,7 +248,7 @@ class GlobalStatsCog(commands.Cog):
             # Optional single-tournament filter (jump straight to that tournament)
             focus_tournament_id = None
             if tournament:
-                t_data = await get_tournament_or_raise(tournament, interaction.guild.id)
+                t_data = await get_tournament_or_raise(tournament)
                 focus_tournament_id = t_data['id']
 
             async def build_embed(tournament_id: Optional[int]) -> discord.Embed:
@@ -357,13 +359,15 @@ class GlobalStatsCog(commands.Cog):
     @app_commands.command(name="team-stats-global", description="Team stats across ALL tournaments (with tournament switcher)")
     @app_commands.describe(
         team="Team name (searched across all tournaments)",
+        empirical="Hide response? (default: False=public)",
     )
     async def team_stats_global(
         self,
         interaction: discord.Interaction,
         team: str,
+        empirical: Optional[bool] = False,
     ):
-        await interaction.response.defer(ephemeral=False)
+        await interaction.response.defer(ephemeral=empirical)
         try:
             _, rows = await fetch_team_tournament_rows(team)
 

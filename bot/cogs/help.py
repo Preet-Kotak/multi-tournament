@@ -89,7 +89,22 @@ PARTICIPANT_COMMANDS = [
     ("/qualifier-lb",             "Qualifier leaderboard"),
     ("/qualifier-team-info",      "Your team's per-district qualifier scores"),
     ("/qualifier-district-lb",    "Qualifier rankings for one district"),
-    # Stats
+    # Timezones
+    ("/timezone-set",             "Set your timezone offset"),
+    ("/timezone-get",             "Check a player's stored timezone"),
+]
+
+PUBLIC_COMMANDS = [
+    # Tournament info
+    ("/tournament-list",          "List all tournaments"),
+    ("/tournament-info",          "Get details about a tournament"),
+    ("/tournament-current",       "Show the active tournament"),
+    ("/tournament-admins",        "List admins of a tournament"),
+    # Teams
+    ("/team-list",                "List all teams in a tournament"),
+    ("/team-info",                "Get team details"),
+    ("/team-roster",              "View a team's roster"),
+    # Stats (all public)
     ("/district-stat-team",       "Team rankings for a district"),
     ("/district-stat-log",        "Score history for a district"),
     ("/district-stat-player",     "Player rankings for a district"),
@@ -99,21 +114,6 @@ PARTICIPANT_COMMANDS = [
     ("/team-stat",                "Per-district average stats for a team"),
     ("/team-stat-log",            "Full attack history for a team"),
     ("/match-stat",               "Detailed breakdown for a completed match"),
-    ("/player-stats-global",      "Your stats across all tournaments"),
-    ("/team-stats-global",        "Your team's stats across all tournaments"),
-    # Timezones
-    ("/timezone-set",             "Set your timezone offset"),
-    ("/timezone-get",             "Check a player's stored timezone"),
-]
-
-PUBLIC_COMMANDS = [
-    ("/tournament-list",          "List all tournaments"),
-    ("/tournament-info",          "Get details about a tournament"),
-    ("/tournament-current",       "Show the active tournament"),
-    ("/tournament-admins",        "List admins of a tournament"),
-    ("/team-list",                "List all teams in a tournament"),
-    ("/team-info",                "Get team details"),
-    ("/team-roster",              "View a team's roster"),
     ("/player-stats-global",      "Player stats across all tournaments"),
     ("/team-stats-global",        "Team stats across all tournaments"),
 ]
@@ -154,8 +154,6 @@ def _build_participant_embed(tournament_name: str) -> discord.Embed:
                 value=_fmt([c for c in PARTICIPANT_COMMANDS if c[0].startswith("/team")]))
     e.add_field(name="🎯 Qualifier", inline=False,
                 value=_fmt([c for c in PARTICIPANT_COMMANDS if "qualifier" in c[0]]))
-    e.add_field(name="📊 Stats", inline=False,
-                value=_fmt([c for c in PARTICIPANT_COMMANDS if "stat" in c[0] or "global" in c[0]]))
     e.add_field(name="🌍 Timezones", inline=False,
                 value=_fmt([c for c in PARTICIPANT_COMMANDS if "timezone" in c[0]]))
     return e
@@ -256,8 +254,12 @@ class HelpCog(commands.Cog):
         self.bot = bot
 
     @app_commands.command(name="help", description="Show available commands based on your role")
-    async def help_command(self, interaction: discord.Interaction):
-        await interaction.response.defer(ephemeral=True)
+    async def help_command(
+        self,
+        interaction: discord.Interaction,
+        empirical: Optional[bool] = True,
+    ):
+        await interaction.response.defer(ephemeral=empirical)
 
         user_id  = interaction.user.id
         guild_id = interaction.guild.id if interaction.guild else None
@@ -314,13 +316,13 @@ class HelpCog(commands.Cog):
                 async with pool.acquire() as conn:
                     lr = await conn.fetchrow("""
                         SELECT te.name AS team_name
-                        FROM team_roster tr
-                        JOIN teams te ON te.id = tr.team_id
+                        FROM team_members tm
+                        JOIN teams te ON te.id = tm.team_id
                         JOIN tournaments t ON t.id = te.tournament_id
-                        WHERE tr.user_id = $1
+                        WHERE tm.user_id = $1
                           AND t.server_id = $2
                           AND t.is_deleted = FALSE
-                          AND tr.role IN ('leader', 'co-leader')
+                          AND tm.role IN ('leader', 'sudo')
                         LIMIT 1
                     """, user_id, guild_id)
                 if lr:
@@ -354,10 +356,10 @@ class HelpCog(commands.Cog):
 
         # Only show the select if there is more than one page
         if len(pages) == 1:
-            await interaction.followup.send(embed=first_embed, ephemeral=True)
+            await interaction.followup.send(embed=first_embed, ephemeral=empirical)
         else:
             view = HelpView(pages)
-            await interaction.followup.send(embed=first_embed, view=view, ephemeral=True)
+            await interaction.followup.send(embed=first_embed, view=view, ephemeral=empirical)
 
 
 # ─────────────────────────────────────────────────────────────────────────────

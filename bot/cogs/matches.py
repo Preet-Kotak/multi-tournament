@@ -132,7 +132,7 @@ class MatchCog(commands.Cog):
         team1="First team",
         team2="Second team",
         tournament="Tournament name or initials (defaults to active)",
-        empirical="Show user in response? (true=hidden, false=visible)"
+        empirical="Hide response? (default: True=hidden / False=public)"
     )
     @app_commands.autocomplete(tournament=tournament_name_autocomplete, team1=team_name_autocomplete, team2=team_name_autocomplete)
     async def match_create(
@@ -143,7 +143,7 @@ class MatchCog(commands.Cog):
         tournament: Optional[str] = None,
         empirical: Optional[bool] = True
     ):
-        await interaction.response.defer(ephemeral=True)
+        await interaction.response.defer(ephemeral=empirical)
         try:
             tournament_data = await (get_tournament_or_raise(tournament, interaction.guild.id) if tournament
                                      else get_active_tournament_or_raise(interaction.guild.id))
@@ -288,7 +288,7 @@ class MatchCog(commands.Cog):
         match_id="Match ID",
         hammer_time="Discord timestamp (e.g. <t:1733419800:f>) or raw unix seconds",
         tournament="Tournament name or initials (defaults to active)",
-        empirical="Show user in response? (true=hidden, false=visible)"
+        empirical="Hide response? (default: True=hidden / False=public)"
     )
     @app_commands.autocomplete(tournament=tournament_name_autocomplete, match_id=match_autocomplete)
     async def match_schedule(
@@ -299,7 +299,7 @@ class MatchCog(commands.Cog):
         tournament: Optional[str] = None,
         empirical: Optional[bool] = True
     ):
-        await interaction.response.defer(ephemeral=True)
+        await interaction.response.defer(ephemeral=empirical)
         try:
             tournament_data = await (get_tournament_or_raise(tournament, interaction.guild.id) if tournament
                                      else get_active_tournament_or_raise(interaction.guild.id))
@@ -380,7 +380,7 @@ class MatchCog(commands.Cog):
     @app_commands.describe(
         match_id="Match ID",
         tournament="Tournament name or initials (defaults to active)",
-        empirical="Show user in response? (true=hidden, false=visible)"
+        empirical="Hide response? (default: True=hidden / False=public)"
     )
     @app_commands.autocomplete(tournament=tournament_name_autocomplete, match_id=match_autocomplete)
     async def match_start(
@@ -390,7 +390,7 @@ class MatchCog(commands.Cog):
         tournament: Optional[str] = None,
         empirical: Optional[bool] = True
     ):
-        await interaction.response.defer(ephemeral=True)
+        await interaction.response.defer(ephemeral=empirical)
         try:
             tournament_data = await (get_tournament_or_raise(tournament, interaction.guild.id) if tournament
                                      else get_active_tournament_or_raise(interaction.guild.id))
@@ -493,7 +493,7 @@ class MatchCog(commands.Cog):
     @app_commands.describe(
         match_id="Match ID",
         tournament="Tournament name or initials (defaults to active)",
-        empirical="Show user in response? (true=hidden, false=visible)"
+        empirical="Hide response? (default: True=hidden / False=public)"
     )
     @app_commands.autocomplete(tournament=tournament_name_autocomplete, match_id=match_autocomplete)
     async def match_end(
@@ -503,7 +503,7 @@ class MatchCog(commands.Cog):
         tournament: Optional[str] = None,
         empirical: Optional[bool] = True
     ):
-        await interaction.response.defer(ephemeral=True)
+        await interaction.response.defer(ephemeral=empirical)
         try:
             tournament_data = await (get_tournament_or_raise(tournament, interaction.guild.id) if tournament
                                      else get_active_tournament_or_raise(interaction.guild.id))
@@ -618,7 +618,7 @@ class MatchCog(commands.Cog):
     @app_commands.describe(
         match_id="Match ID",
         tournament="Tournament name or initials (defaults to active)",
-        empirical="Show user in response? (true=hidden, false=visible)"
+        empirical="Hide response? (default: True=hidden / False=public)"
     )
     @app_commands.autocomplete(tournament=tournament_name_autocomplete, match_id=match_autocomplete)
     async def match_delete(
@@ -628,7 +628,7 @@ class MatchCog(commands.Cog):
         tournament: Optional[str] = None,
         empirical: Optional[bool] = True
     ):
-        await interaction.response.defer(ephemeral=True)
+        await interaction.response.defer(ephemeral=empirical)
         try:
             tournament_data = await (get_tournament_or_raise(tournament, interaction.guild.id) if tournament
                                      else get_active_tournament_or_raise(interaction.guild.id))
@@ -676,7 +676,7 @@ class MatchCog(commands.Cog):
     @app_commands.describe(
         tournament="Tournament name or initials (defaults to active)",
         status="Filter by status",
-        empirical="Show user in response? (true=hidden, false=visible)"
+        empirical="Hide response? (default: True=hidden / False=public)"
     )
     @app_commands.autocomplete(tournament=tournament_name_autocomplete)
     @app_commands.choices(status=[
@@ -693,7 +693,7 @@ class MatchCog(commands.Cog):
         status: Optional[str] = "all",
         empirical: Optional[bool] = True
     ):
-        await interaction.response.defer(ephemeral=True)
+        await interaction.response.defer(ephemeral=empirical)
         try:
             tournament_data = await (get_tournament_or_raise(tournament, interaction.guild.id) if tournament
                                      else get_active_tournament_or_raise(interaction.guild.id))

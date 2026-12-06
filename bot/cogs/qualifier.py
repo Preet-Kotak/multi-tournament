@@ -26,6 +26,7 @@ from bot.utils import (
     get_tournament_or_raise,
     get_active_tournament_or_raise,
     tournament_name_autocomplete,
+    tournament_name_autocomplete_global,
 )
 from bot.utils.constants import DISTRICT_NAMES, resolve_district, QUALIFIER_DISTRICTS
 from bot.utils.text_formatting import to_sans_serif_bold
@@ -248,19 +249,21 @@ class QualifierCog(commands.Cog):
     # ═════════════════════════════════════════════════════════════════════════
 
     @app_commands.command(name="qualifier-submit", description="Submit qualifier scores for a team (Tournament Admin only)")
-    @app_commands.autocomplete(team=team_autocomplete, tournament=tournament_name_autocomplete)
+    @app_commands.autocomplete(team=team_autocomplete, tournament=tournament_name_autocomplete_global)
     @app_commands.describe(
         team="The team to submit scores for",
         tournament="Tournament name or initials (defaults to active)",
+        empirical="Hide response? (default: True=hidden / False=public)",
     )
     async def qualifier_submit(
         self,
         interaction: discord.Interaction,
         team: str,
         tournament: Optional[str] = None,
+        empirical: Optional[bool] = True,
     ):
         try:
-            tournament_data = await (get_tournament_or_raise(tournament, interaction.guild.id) if tournament
+            tournament_data = await (get_tournament_or_raise(tournament) if tournament
                                      else get_active_tournament_or_raise(interaction.guild.id))
             tournament_id = tournament_data['id']
 
@@ -325,16 +328,20 @@ class QualifierCog(commands.Cog):
     # ═════════════════════════════════════════════════════════════════════════
 
     @app_commands.command(name="qualifier-lb", description="Qualifier leaderboard (ranked by total score)")
-    @app_commands.autocomplete(tournament=tournament_name_autocomplete)
-    @app_commands.describe(tournament="Tournament name or initials (defaults to active)")
+    @app_commands.autocomplete(tournament=tournament_name_autocomplete_global)
+    @app_commands.describe(
+        tournament="Tournament name or initials (defaults to active)",
+        empirical="Hide response? (default: True=hidden / False=public)",
+    )
     async def qualifier_lb(
         self,
         interaction: discord.Interaction,
         tournament: Optional[str] = None,
+        empirical: Optional[bool] = False,
     ):
-        await interaction.response.defer(ephemeral=False)
+        await interaction.response.defer(ephemeral=empirical)
         try:
-            tournament_data = await (get_tournament_or_raise(tournament, interaction.guild.id) if tournament
+            tournament_data = await (get_tournament_or_raise(tournament) if tournament
                                      else get_active_tournament_or_raise(interaction.guild.id))
             tournament_id = tournament_data['id']
 
@@ -394,20 +401,22 @@ class QualifierCog(commands.Cog):
     # ═════════════════════════════════════════════════════════════════════════
 
     @app_commands.command(name="qualifier-team-info", description="Team's per-district qualifier scores")
-    @app_commands.autocomplete(team=team_autocomplete, tournament=tournament_name_autocomplete)
+    @app_commands.autocomplete(team=team_autocomplete, tournament=tournament_name_autocomplete_global)
     @app_commands.describe(
         team="The team",
         tournament="Tournament name or initials (defaults to active)",
+        empirical="Hide response? (default: True=hidden / False=public)",
     )
     async def qualifier_team_info(
         self,
         interaction: discord.Interaction,
         team: str,
         tournament: Optional[str] = None,
+        empirical: Optional[bool] = False,
     ):
-        await interaction.response.defer(ephemeral=False)
+        await interaction.response.defer(ephemeral=empirical)
         try:
-            tournament_data = await (get_tournament_or_raise(tournament, interaction.guild.id) if tournament
+            tournament_data = await (get_tournament_or_raise(tournament) if tournament
                                      else get_active_tournament_or_raise(interaction.guild.id))
             tournament_id = tournament_data['id']
 
@@ -478,20 +487,22 @@ class QualifierCog(commands.Cog):
     # ═════════════════════════════════════════════════════════════════════════
 
     @app_commands.command(name="qualifier-district-lb", description="Qualifier rankings for one district")
-    @app_commands.autocomplete(tournament=tournament_name_autocomplete)
+    @app_commands.autocomplete(tournament=tournament_name_autocomplete_global)
     @app_commands.describe(
         district="The qualifier district",
         tournament="Tournament name or initials (defaults to active)",
+        empirical="Hide response? (default: True=hidden / False=public)",
     )
     async def qualifier_district_lb(
         self,
         interaction: discord.Interaction,
         district: str,
         tournament: Optional[str] = None,
+        empirical: Optional[bool] = False,
     ):
-        await interaction.response.defer(ephemeral=False)
+        await interaction.response.defer(ephemeral=empirical)
         try:
-            tournament_data = await (get_tournament_or_raise(tournament, interaction.guild.id) if tournament
+            tournament_data = await (get_tournament_or_raise(tournament) if tournament
                                      else get_active_tournament_or_raise(interaction.guild.id))
             tournament_id = tournament_data['id']
 

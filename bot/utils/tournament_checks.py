@@ -201,6 +201,20 @@ async def get_active_tournament_or_raise(server_id: int) -> dict:
         
         if tournament:
             return tournament
+
+    # Fallback: most recent completed tournament
+    async with pool.acquire() as conn:
+        tournament = await conn.fetchrow("""
+            SELECT * FROM tournaments
+            WHERE server_id = $1
+                AND status = 'completed'
+                AND is_deleted = FALSE
+            ORDER BY created_at DESC
+            LIMIT 1
+        """, server_id)
+
+    if tournament:
+        return tournament
     
     raise NoActiveTournament()
 
@@ -275,6 +289,39 @@ async def tournament_name_autocomplete(
     ]
 
 
+async def tournament_name_autocomplete_global(
+    interaction: discord.Interaction,
+    current: str,
+) -> list[app_commands.Choice[str]]:
+    """
+    Autocomplete for tournament name/initials — searches ALL servers.
+    Used by read-only stat commands so users can query any tournament.
+    """
+    pool = get_pool()
+    async with pool.acquire() as conn:
+        tournaments = await conn.fetch("""
+            SELECT name, initials FROM tournaments
+            WHERE is_deleted = FALSE
+                AND (LOWER(name) LIKE LOWER($1) OR LOWER(initials) LIKE LOWER($1))
+            ORDER BY CASE status
+                WHEN 'registration' THEN 1
+                WHEN 'qualifier'    THEN 2
+                WHEN 'active'       THEN 3
+                WHEN 'paused'       THEN 4
+                WHEN 'completed'    THEN 5
+                ELSE 6
+            END ASC, created_at DESC
+            LIMIT 25
+        """, f"{current}%")
+    return [
+        app_commands.Choice(
+            name=f"{t['name']} ({t['initials']})",
+            value=t['initials']
+        )
+        for t in tournaments
+    ]
+
+
 async def team_name_autocomplete(
     interaction: discord.Interaction,
     current: str,
@@ -292,9 +339,15 @@ async def team_name_autocomplete(
             tournament = await conn.fetchrow("""
                 SELECT id FROM tournaments 
                 WHERE server_id = $1 
-                    AND status IN ('registration', 'qualifier', 'active', 'paused')
                     AND is_deleted = FALSE
-                ORDER BY CASE status WHEN 'registration' THEN 1 WHEN 'qualifier' THEN 2 WHEN 'active' THEN 3 WHEN 'paused' THEN 4 END ASC
+                ORDER BY CASE status 
+                    WHEN 'registration' THEN 1 
+                    WHEN 'qualifier'    THEN 2 
+                    WHEN 'active'       THEN 3 
+                    WHEN 'paused'       THEN 4
+                    WHEN 'completed'    THEN 5
+                    ELSE 6
+                END ASC, created_at DESC
                 LIMIT 1
             """, interaction.guild.id)
         

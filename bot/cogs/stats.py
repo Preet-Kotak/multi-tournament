@@ -17,6 +17,7 @@ from bot.utils import (
     get_tournament_or_raise,
     get_active_tournament_or_raise,
     tournament_name_autocomplete,
+    tournament_name_autocomplete_global,
 )
 from bot.utils.constants import DISTRICT_NAMES, resolve_district
 from bot.utils.discord_helpers import fetch_player_link
@@ -24,12 +25,12 @@ from bot.utils.text_formatting import to_sans_serif_bold
 from bot.cogs.attacks import (
     district_autocomplete,
     team_in_match_autocomplete as team_autocomplete,
-    match_autocomplete_factory,
+    match_autocomplete_factory_global,
 )
 
 log = logging.getLogger(__name__)
 
-completed_match_autocomplete = match_autocomplete_factory(('completed',))
+completed_match_autocomplete = match_autocomplete_factory_global(('completed',))
 
 RANK_EMOJIS = ["🥇", "🥈", "🥉"]
 
@@ -92,9 +93,13 @@ async def _send_paginated(interaction: discord.Interaction, title: str, lines: l
 
 
 async def _resolve_tournament(interaction, tournament: Optional[str]) -> dict:
-    """Resolve tournament parameter or the server's active tournament."""
+    """Resolve tournament parameter or the server's active tournament.
+    
+    If a tournament name/initials is given, search globally (any server).
+    If no tournament given, fall back to this server's active/most-recent tournament.
+    """
     if tournament:
-        return await get_tournament_or_raise(tournament, interaction.guild.id)
+        return await get_tournament_or_raise(tournament)  # no server_id — cross-server
     return await get_active_tournament_or_raise(interaction.guild.id)
 
 
@@ -107,11 +112,12 @@ class StatsCog(commands.Cog):
     # ── /district-stat-team ───────────────────────────────────────────────────
 
     @app_commands.command(name="district-stat-team", description="Team rankings for a district")
-    @app_commands.autocomplete(district=district_autocomplete, team=team_autocomplete)
+    @app_commands.autocomplete(district=district_autocomplete, team=team_autocomplete, tournament=tournament_name_autocomplete_global)
     @app_commands.describe(
         district="The district to query",
         team="(Optional) Show only this team's rank",
         tournament="Tournament name or initials (defaults to active)",
+        empirical="Hide response? (default: True=hidden / False=public)",
     )
     async def district_stat_team(
         self,
@@ -119,8 +125,9 @@ class StatsCog(commands.Cog):
         district: str,
         team: Optional[str] = None,
         tournament: Optional[str] = None,
+        empirical: Optional[bool] = False,
     ):
-        await interaction.response.defer(ephemeral=False)
+        await interaction.response.defer(ephemeral=empirical)
         try:
             tournament_data = await _resolve_tournament(interaction, tournament)
             tournament_id = tournament_data['id']
@@ -180,15 +187,20 @@ class StatsCog(commands.Cog):
     # ── /district-stat-log ────────────────────────────────────────────────────
 
     @app_commands.command(name="district-stat-log", description="Score history for a district (newest first)")
-    @app_commands.autocomplete(district=district_autocomplete)
-    @app_commands.describe(district="The district to query", tournament="Tournament (defaults to active)")
+    @app_commands.autocomplete(district=district_autocomplete, tournament=tournament_name_autocomplete_global)
+    @app_commands.describe(
+        district="The district to query",
+        tournament="Tournament (defaults to active)",
+        empirical="Hide response? (default: True=hidden / False=public)",
+    )
     async def district_stat_log(
         self,
         interaction: discord.Interaction,
         district: str,
         tournament: Optional[str] = None,
+        empirical: Optional[bool] = False,
     ):
-        await interaction.response.defer(ephemeral=False)
+        await interaction.response.defer(ephemeral=empirical)
         try:
             tournament_data = await _resolve_tournament(interaction, tournament)
             district_num = resolve_district(district)
@@ -229,11 +241,12 @@ class StatsCog(commands.Cog):
     # ── /district-stat-player ─────────────────────────────────────────────────
 
     @app_commands.command(name="district-stat-player", description="Player rankings for a district")
-    @app_commands.autocomplete(district=district_autocomplete)
+    @app_commands.autocomplete(district=district_autocomplete, tournament=tournament_name_autocomplete_global)
     @app_commands.describe(
         district="The district to query",
         player="(Optional) Show only this player's rank",
         tournament="Tournament (defaults to active)",
+        empirical="Hide response? (default: True=hidden / False=public)",
     )
     async def district_stat_player(
         self,
@@ -241,8 +254,9 @@ class StatsCog(commands.Cog):
         district: str,
         player: Optional[discord.Member] = None,
         tournament: Optional[str] = None,
+        empirical: Optional[bool] = False,
     ):
-        await interaction.response.defer(ephemeral=False)
+        await interaction.response.defer(ephemeral=empirical)
         try:
             tournament_data = await _resolve_tournament(interaction, tournament)
             tournament_id = tournament_data['id']
@@ -302,9 +316,17 @@ class StatsCog(commands.Cog):
     # ── /tournament-stat ──────────────────────────────────────────────────────
 
     @app_commands.command(name="tournament-stat", description="Average scores for all districts")
-    @app_commands.describe(tournament="Tournament (defaults to active)")
-    async def tournament_stat(self, interaction: discord.Interaction, tournament: Optional[str] = None):
-        await interaction.response.defer(ephemeral=False)
+    @app_commands.describe(
+        tournament="Tournament (defaults to active)",
+        empirical="Hide response? (default: True=hidden / False=public)",
+    )
+    async def tournament_stat(
+        self,
+        interaction: discord.Interaction,
+        tournament: Optional[str] = None,
+        empirical: Optional[bool] = False,
+    ):
+        await interaction.response.defer(ephemeral=empirical)
         try:
             tournament_data = await _resolve_tournament(interaction, tournament)
             tournament_id = tournament_data['id']
@@ -350,14 +372,19 @@ class StatsCog(commands.Cog):
     # ── /player-stat-log ──────────────────────────────────────────────────────
 
     @app_commands.command(name="player-stat-log", description="Complete attack history for a player")
-    @app_commands.describe(player="The player", tournament="Tournament (defaults to active)")
+    @app_commands.describe(
+        player="The player",
+        tournament="Tournament (defaults to active)",
+        empirical="Hide response? (default: True=hidden / False=public)",
+    )
     async def player_stat_log(
         self,
         interaction: discord.Interaction,
         player: discord.Member,
         tournament: Optional[str] = None,
+        empirical: Optional[bool] = False,
     ):
-        await interaction.response.defer(ephemeral=False)
+        await interaction.response.defer(ephemeral=empirical)
         try:
             tournament_data = await _resolve_tournament(interaction, tournament)
             tournament_id = tournament_data['id']
@@ -397,14 +424,19 @@ class StatsCog(commands.Cog):
     # ── /player-stat ──────────────────────────────────────────────────────────
 
     @app_commands.command(name="player-stat", description="Per-district average stats for a player")
-    @app_commands.describe(player="The player", tournament="Tournament (defaults to active)")
+    @app_commands.describe(
+        player="The player",
+        tournament="Tournament (defaults to active)",
+        empirical="Hide response? (default: True=hidden / False=public)",
+    )
     async def player_stat(
         self,
         interaction: discord.Interaction,
         player: discord.Member,
         tournament: Optional[str] = None,
+        empirical: Optional[bool] = False,
     ):
-        await interaction.response.defer(ephemeral=False)
+        await interaction.response.defer(ephemeral=empirical)
         try:
             tournament_data = await _resolve_tournament(interaction, tournament)
             tournament_id = tournament_data['id']
@@ -461,15 +493,20 @@ class StatsCog(commands.Cog):
     # ── /team-stat-log ────────────────────────────────────────────────────────
 
     @app_commands.command(name="team-stat-log", description="Complete attack history for a team")
-    @app_commands.autocomplete(team=team_autocomplete)
-    @app_commands.describe(team="The team", tournament="Tournament (defaults to active)")
+    @app_commands.autocomplete(team=team_autocomplete, tournament=tournament_name_autocomplete_global)
+    @app_commands.describe(
+        team="The team",
+        tournament="Tournament (defaults to active)",
+        empirical="Hide response? (default: True=hidden / False=public)",
+    )
     async def team_stat_log(
         self,
         interaction: discord.Interaction,
         team: str,
         tournament: Optional[str] = None,
+        empirical: Optional[bool] = False,
     ):
-        await interaction.response.defer(ephemeral=False)
+        await interaction.response.defer(ephemeral=empirical)
         try:
             tournament_data = await _resolve_tournament(interaction, tournament)
             tournament_id = tournament_data['id']
@@ -520,15 +557,20 @@ class StatsCog(commands.Cog):
     # ── /team-stat ────────────────────────────────────────────────────────────
 
     @app_commands.command(name="team-stat", description="Per-district average stats for a team")
-    @app_commands.autocomplete(team=team_autocomplete)
-    @app_commands.describe(team="The team", tournament="Tournament (defaults to active)")
+    @app_commands.autocomplete(team=team_autocomplete, tournament=tournament_name_autocomplete_global)
+    @app_commands.describe(
+        team="The team",
+        tournament="Tournament (defaults to active)",
+        empirical="Hide response? (default: True=hidden / False=public)",
+    )
     async def team_stat(
         self,
         interaction: discord.Interaction,
         team: str,
         tournament: Optional[str] = None,
+        empirical: Optional[bool] = False,
     ):
-        await interaction.response.defer(ephemeral=False)
+        await interaction.response.defer(ephemeral=empirical)
         try:
             tournament_data = await _resolve_tournament(interaction, tournament)
             tournament_id = tournament_data['id']
@@ -593,15 +635,20 @@ class StatsCog(commands.Cog):
     # ── /match-stat ───────────────────────────────────────────────────────────
 
     @app_commands.command(name="match-stat", description="Detailed district breakdown for a completed match")
-    @app_commands.autocomplete(match_id=completed_match_autocomplete)
-    @app_commands.describe(match_id="The completed match", tournament="Tournament (defaults to active)")
+    @app_commands.autocomplete(match_id=completed_match_autocomplete, tournament=tournament_name_autocomplete_global)
+    @app_commands.describe(
+        match_id="The completed match",
+        tournament="Tournament (defaults to active)",
+        empirical="Hide response? (default: True=hidden / False=public)",
+    )
     async def match_stat(
         self,
         interaction: discord.Interaction,
         match_id: str,
         tournament: Optional[str] = None,
+        empirical: Optional[bool] = False,
     ):
-        await interaction.response.defer(ephemeral=False)
+        await interaction.response.defer(ephemeral=empirical)
         try:
             tournament_data = await _resolve_tournament(interaction, tournament)
             tournament_id = tournament_data['id']
