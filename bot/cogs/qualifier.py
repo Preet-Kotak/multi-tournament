@@ -210,8 +210,7 @@ class QualifierSubmitModal(discord.ui.Modal, title="Qualifier Scores"):
         pool = get_pool()
         async with pool.acquire() as conn:
             for district_num, (stars, percent) in parsed.items():
-                district_name = DISTRICT_NAMES[district_num]
-                # Upsert (one score per team per district)
+                # Upsert using district integer (not name)
                 await conn.execute(
                     """INSERT INTO qualifier_scores
                            (team_id, district, stars, percent, submitted_by, tournament_id)
@@ -219,7 +218,7 @@ class QualifierSubmitModal(discord.ui.Modal, title="Qualifier Scores"):
                        ON CONFLICT (team_id, district)
                        DO UPDATE SET stars = $3, percent = $4,
                                      submitted_by = $5, submitted_at = NOW()""",
-                    self.team_id, district_name, stars, percent,
+                    self.team_id, district_num, stars, percent,
                     interaction.user.id, self.tournament_id,
                 )
 
@@ -556,7 +555,7 @@ class QualifierCog(commands.Cog):
                        JOIN teams t ON qs.team_id = t.id
                        WHERE qs.tournament_id = $1 AND qs.district = $2
                        ORDER BY qs.stars DESC, qs.percent DESC""",
-                    tournament_id, DISTRICT_NAMES[district_num],
+                    tournament_id, district_num,
                 )
 
             if not rows:
