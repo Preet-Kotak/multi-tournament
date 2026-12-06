@@ -355,18 +355,6 @@ class TeamCog(commands.Cog):
             
             tournament_id = tournament_data['id']
             
-            # Check if user is tournament admin or super admin
-            is_admin = await is_tournament_admin(interaction.user.id, tournament_id) or await is_super_admin(interaction.user.id)
-            if not is_admin:
-                await interaction.followup.send(
-                    embed=discord.Embed(
-                        title="❌ Permission Denied",
-                        description="Only tournament admins can create teams.",
-                        color=discord.Color.red()
-                    ),
-                    ephemeral=True
-                )
-                return
             
             pool = get_pool()
             
