@@ -86,9 +86,14 @@ async def team_autocomplete(
 
 def parse_qualifier_input(text: str) -> tuple[dict, list[str]]:
     """
-    Parse the single text field. Each line: 'District Name: stars percent'.
+    Parse the single text field. Each line: 'District Name: stars.percent' or 'District Name: stars percent'.
 
-    Accepts separators: colon (full/half width), dash, spaces.
+    Accepts:
+      - 'Capital Peak: 3.92'   (dot separator)
+      - 'Capital Peak: 3 92'   (space separator)
+      - 'Capital Peak: 3 092'  (leading zero in percent, same as 92)
+      - colon separators: full/half width
+
     Returns (parsed: {district_num: (stars, percent)}, errors: [str]).
     """
     parsed, errors = {}, []
@@ -96,12 +101,15 @@ def parse_qualifier_input(text: str) -> tuple[dict, list[str]]:
         line = raw_line.strip()
         if not line:
             continue
-        # Split on first colon
+
+        # Split on first colon (full or half width)
+        name_part = score_part = None
         for sep in (':', '：'):
             if sep in line:
                 name_part, score_part = line.split(sep, 1)
                 break
-        else:
+        
+        if name_part is None:
             errors.append(f"Missing colon: '{line}'")
             continue
 
@@ -110,15 +118,23 @@ def parse_qualifier_input(text: str) -> tuple[dict, list[str]]:
             errors.append(f"Unknown district: '{name_part.strip()}'")
             continue
 
-        # Normalize separators in the score part
-        score_part = score_part.strip().replace('-', ' ').replace('/', ' ')
-        parts = score_part.split()
+        score_part = score_part.strip()
+
+        # Try dot separator first: "3.92" or "3.092"
+        if '.' in score_part:
+            parts = score_part.split('.', 1)
+        else:
+            # Space/dash/slash separator: "3 92" or "3-92" or "3/92"
+            score_part = score_part.replace('-', ' ').replace('/', ' ')
+            parts = score_part.split()
+
         if len(parts) < 2:
-            errors.append(f"Need stars and percent for '{name_part.strip()}'")
+            errors.append(f"Need stars and percent for '{name_part.strip()}' — use format '3.92' or '3 92'")
             continue
+
         try:
             stars = int(parts[0])
-            percent = int(parts[1])
+            percent = int(parts[1])  # int() handles leading zeros: "092" -> 92
         except ValueError:
             errors.append(f"Numbers required for '{name_part.strip()}': got '{score_part}'")
             continue
@@ -158,9 +174,9 @@ class QualifierSubmitModal(discord.ui.Modal, title="Qualifier Scores"):
         )
 
         self.scores_input = discord.ui.TextInput(
-            label="District: stars percent (one per line)",
+            label="District: stars.percent (one per line)",
             style=discord.TextStyle.paragraph,
-            placeholder="Capital Peak: 3 95\nWizard Valley: 2 88\n...",
+            placeholder="Capital Peak: 3.95\nWizard Valley: 2.88\n...",
             default=default,
             required=True,
             max_length=400,
@@ -181,13 +197,13 @@ class QualifierSubmitModal(discord.ui.Modal, title="Qualifier Scores"):
             err_text = "\n".join(f"• {e}" for e in errors[:10])
             return await interaction.followup.send(
                 embed=_error_embed(f"**Some lines could not be parsed:**\n{err_text}\n\nNothing was saved. "
-                                   f"Format: `District Name: stars percent`"),
+                                   f"Format: `District Name: 3.92` or `District Name: 3 92`"),
                 ephemeral=True,
             )
 
         if not parsed:
             return await interaction.followup.send(
-                embed=_error_embed("No valid scores found. Format: `District Name: stars percent`"),
+                embed=_error_embed("No valid scores found. Format: `District Name: 3.92` or `District Name: 3 92`"),
                 ephemeral=True,
             )
 
