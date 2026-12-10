@@ -1,131 +1,30 @@
-# Multi-Tournament Discord Bot
+# Multi-Tournament Discord Bot (Rust v2.1)
 
-A fully-featured Discord tournament management system supporting multiple concurrent tournaments with cross-server statistics, attack tracking, base management, and automated Discord infrastructure.
+A complete **100% Rust** implementation for Clash of Clans Clan Capital tournaments supporting both **Offensive (Normal)** and **Defensive** tournament modes, engineered for **Render Free Tier**.
 
-## 🎯 Features
+## Key Features
 
-- **Multi-Tournament Support**: Multiple tournaments per server with complete data isolation
-- **Automated Discord Infrastructure**: Auto-creates roles, channels, and categories
-- **Attack & Base Tracking**: Two-attack system with validation and base submission
-- **Live Scoreboards**: Real-time match scoring in results channels
-- **Statistics & Leaderboards**: Comprehensive stats with cross-tournament views
-- **Performance Optimized**: Caching system prevents API rate limits
-- **Render Ready**: Built-in keepalive for Render free tier
+- **Dual Tournament Modes (`offensive` & `defensive`)**: Fully configurable per tournament via `/tournament configure`, `/tournament set-rules`, `/tournament set-districts`, `/tournament set-windows`, `/match set-order`, and `/tournament clone`. Zero hardcoded district orders, hit counts, deadlines, or availability hours.
+- **Defensive Mode Rule Engine**:
+  - **Dual-Track Qualifiers**: Attacking Qualifier (Top 5, highest score, timed Phase 1 `15m` WV+Peak & Phase 2 `25m` BL/GQ/SP/GM with private admin base notes & anti-leak warnings) & Defending Qualifier (Top 3, lowest score conceded on BC/BW/DC), plus `/qualifier queue` organizer claim buttons.
+  - **District Bans**: Direct team-leader `/match ban` command (with context auto-detection), interactive team-channel menus, optional `blind_bans` mode, consecutive-match repeat prevention, and automatic no-ban enforcement in Finals stages.
+  - **Deadlines, Proposals, Attack Order & T-10m Dispatch**: Natural timezone input (`IST`, `EST`, `Asia/Kolkata`, DST-aware) + mutual availability window grids, interactive `/match propose` (`Opponent Accept` -> `Admin Confirm & Schedule`), automated `T-10m` screenshot-only delivery preserving native image formats, missed-dispatch admin alerts, live **Next Target** scoreboard tracker, and Quick Score Pad modal.
+  - **3-Hit Peak, 6-Hit Cap & Penalties**: Customizable per-district hit counts (`Peak:3, BC:2`), 3rd Peak hit exemption, disconnect 2★ cap + `-0.025` penalty, optional auto-chained prep timers, player self-report modal -> `#admin-log` 1-click actions, and fixed-point thousandths scoring.
+- **2-Phase Registration & Team Base Vault**: Phase 1 submit + Phase 2 admin approval with actionable Discord role/permission hints, `/team edit` + `/team set-role`, `/base submit-bulk` modal, and `/base save-vault` + `/base reuse`.
+- **Zero-Typing 8-Team Double Elimination Bracket**: `/tournament seed-bracket`, `/tournament advance-bracket`, completion buttons, and pure-Rust bracket diagram PNG rendering.
+- **Stateless Persistent Components & Exports**: Pagination, global player/team per-district stats switchers, and `/stats export` (`.csv` / `.json`).
+- **Render Free Tier Ready**: Pure-Rust `rustls` TLS (`sqlx` + `reqwest` + `serenity`), embedded `Roboto` fonts (`image` + `ab_glyph`), bounded `moka` caches, command-tree hash skip-sync, Postgres advisory lock on scheduler ticks, and `/health` + `/ready` + `/metrics` endpoints.
 
-## 🚀 Quick Start
-
-### Prerequisites
-- Python 3.10+
-- PostgreSQL database (Supabase recommended)
-- Discord bot token with intents: `members`, `message_content`
-- Cloudinary account (optional)
-
-### Installation
+## Quick Start
 
 ```bash
-git clone https://github.com/Preet-Kotak/multi-tournament.git
-cd multi-tournament
-pip install -r requirements.txt
+cp .env.example .env
+# Fill DISCORD_TOKEN, DATABASE_URL, ADMIN_IDS (and optional GUILD_ID / Cloudinary / RENDER_URL)
+cargo run --release
 ```
 
-### Configuration
+## Render Deployment
 
-Create `.env` file:
-
-```env
-# Required
-DISCORD_TOKEN=your_bot_token
-DATABASE_URL=postgresql://user:pass@host:port/db
-ADMIN_IDS=123456789,987654321  # Comma-separated
-GUILD_ID=your_server_id  # Comma-separated for multiple servers
-
-# Optional
-CLOUDINARY_CLOUD_NAME=
-CLOUDINARY_API_KEY=
-CLOUDINARY_API_SECRET=
-
-# Render Keepalive
-PORT=8080
-RENDER_URL=https://your-bot.onrender.com  # Fill after deployment
-KEEPALIVE_INTERVAL=300
-
-LOG_LEVEL=INFO
-```
-
-### Run
-
-```bash
-python -m bot.main
-```
-
-## 📋 Command Categories (52 Total)
-
-- **Tournament Management** (11): Create, configure, manage tournaments
-- **Team Management** (10): Team registration, approval, roster
-- **Match Management** (6): Create, schedule, start, end matches
-- **Attack & Base** (9): Log attacks, submit bases, reminders
-- **Statistics** (9): District, team, player, tournament stats
-- **Qualifier** (4): Qualifier score submission and leaderboards
-- **Global Stats** (2): Cross-tournament player/team stats
-- **Timezone** (3): Set timezone, view match times
-
-## 🏗️ Architecture
-
-### Database
-- PostgreSQL with 15+ tables
-- Multi-tournament schema with `tournament_id` FK everywhere
-- Soft deletes with audit trails
-- 4 SQL views for stats aggregation
-
-### Permissions
-- **Super Admin**: Create tournaments (database-backed)
-- **Tournament Admin**: Manage matches, attacks, teams (per-tournament)
-- **Team Leader**: Manage roster, submit bases
-- **Participant**: View stats, participate in matches
-
-### Caching
-- Autocomplete: 30-60s TTL (reduces DB queries by 90%)
-- User display names: 5min TTL (prevents Discord API spam)
-- Background cleanup task every 5 minutes
-
-### Discord Infrastructure
-Auto-created per tournament:
-- 4 Categories: Admin, Matches, Teams, Updates
-- 2 Roles: Tournament Admin, Participant
-- 5+ Channels: Logs, announcements, results, images, etc.
-
-## 📦 Deployment
-
-### Render
-
-1. Connect GitHub repo to Render
-2. Add environment variables
-3. Set `RENDER_URL` after first deployment
-4. Bot stays awake via HTTP keepalive
-
-### Local Development
-
-```bash
-# No RENDER_URL needed
-python -m bot.main
-```
-
-## 🛠️ Tech Stack
-
-- **discord.py** - Discord API wrapper
-- **asyncpg** - PostgreSQL async driver
-- **Cloudinary** - Image hosting
-- **aiohttp** - HTTP client for keepalive
-- **pytz** - Timezone handling
-
-## 📄 License
-
-MIT
-
-## 🤝 Contributing
-
-Pull requests welcome. For major changes, open an issue first.
-
-## 📞 Support
-
-Open an issue on GitHub for bugs or feature requests.
+1. Push repository to GitHub and create a Render **Web Service** using `render.yaml` / `Dockerfile` (Free Plan).
+2. Add environment variables from `.env.example`.
+3. Optionally point a free external uptime monitor (e.g. UptimeRobot) to `https://<your-app>.onrender.com/health` every 5–10 minutes to prevent 15-minute Render Free Tier sleep during active tournament windows.

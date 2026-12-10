@@ -1,0 +1,30 @@
+services:
+  - type: web
+    name: tourney-bot
+    runtime: docker
+    plan: free
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /health
+    envVars:
+      - key: DISCORD_TOKEN
+        sync: false
+      - key: DATABASE_URL
+        sync: false
+      - key: ADMIN_IDS
+        sync: false
+      - key: GUILD_ID
+        sync: false
+      - key: RENDER_URL
+        sync: false
+      - key: PORT
+        value: "8080"
+      - key: KEEPALIVE_INTERVAL
+        value: "300"
+      - key: LOG_LEVEL
+        value: "info,sqlx=warn,serenity=warn"
+      - key: CLOUDINARY_CLOUD_NAME
+        sync: false
+      - key: CLOUDINARY_API_KEY
+        sync: false
+      - key: CLOUDINARY_API_SECRET
+        sync: false
