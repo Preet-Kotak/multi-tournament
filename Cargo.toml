@@ -1,0 +1,66 @@
+[package]
+name = "tourney-bot"
+version = "2.0.0"
+edition = "2024"
+description = "Multi-Tournament Clash of Clans Clan Capital Discord bot in Rust (Offensive & Defensive modes)"
+
+[dependencies]
+# Discord
+poise = "0.6"
+serenity = { version = "0.12", default-features = false, features = [
+    "client",
+    "gateway",
+    "rustls_backend",
+    "model",
+    "cache",
+    "chrono",
+] }
+
+# Async runtime
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "sync", "time"] }
+
+# PostgreSQL (pure Rust TLS for Supabase & slim Render Docker images)
+sqlx = { version = "0.8", default-features = false, features = [
+    "runtime-tokio",
+    "tls-rustls",
+    "postgres",
+    "chrono",
+    "json",
+    "migrate",
+    "macros",
+] }
+
+# Web server (Render health checks) & HTTP client (Cloudinary / image download)
+axum = "0.8"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "multipart", "json"] }
+
+# Serialization & Time
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+chrono = { version = "0.4", features = ["serde"] }
+chrono-tz = "0.10"
+
+# Caching & Utilities
+moka = { version = "0.12", features = ["future"] }
+regex = "1"
+sha1 = "0.10"
+hex = "0.4"
+dotenvy = "0.15"
+anyhow = "1"
+thiserror = "2"
+
+# Image Rendering (pure Rust)
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+imageproc = { version = "0.25", default-features = false }
+ab_glyph = "0.2"
+
+# Logging
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[profile.release]
+opt-level = "s"
+lto = "thin"
+codegen-units = 1
+strip = true
+panic = "abort"

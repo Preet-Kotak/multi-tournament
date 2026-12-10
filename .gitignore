@@ -1,42 +1,4 @@
-# Environment — contains secrets
+target/
 .env
-
-# Scripts — contain hardcoded keys/credentials
-scripts/
-
-# Loose legacy files (root only)
-/db_models_multi_tournament.py
-/stats.py
-
-# Migration and database backups
-migrate.py
-seed_admins.py
-*.backup
-*.sql
-database_backup.sql
-
-# Markdown docs (except README)
-*.md
-!README.md
-
-# Python cache
-__pycache__/
-*.py[cod]
-*.pyo
-*.pyd
-*.egg-info/
-dist/
-build/
-.eggs/
-
-# Virtual environments
-venv/
-env/
-.venv/
-
-# Logs
 *.log
-
-# OS
 .DS_Store
-Thumbs.db
