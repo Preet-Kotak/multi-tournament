@@ -280,13 +280,23 @@ class MatchCog(commands.Cog):
 
                         t1_squad = to_sans_serif_bold(t1['name'])
                         t2_squad = to_sans_serif_bold(t2['name'])
+                        
+                        # Get custom match channel message from settings
+                        async with pool.acquire() as conn:
+                            settings = await conn.fetchrow(
+                                "SELECT match_channel_message FROM tournament_settings WHERE tournament_id = $1",
+                                tournament_id
+                            )
+                        
+                        match_message = settings['match_channel_message'] if settings and settings['match_channel_message'] else "Further announcements will be posted here."
+                        
                         announce = discord.Embed(
                             title=f"⚔️ {t1_squad} vs {t2_squad}",
                             description=(
                                 f"A new match has been created!\n\n"
                                 f"**Match ID:** #{match_id}\n"
                                 f"**Tournament:** {tournament_data['name']}\n\n"
-                                f"Further announcements will be posted here."
+                                f"{match_message}"
                             ),
                             color=discord.Color.blurple()
                         )

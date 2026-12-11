@@ -1131,6 +1131,156 @@ class TournamentCog(commands.Cog):
                 ephemeral=True
             )
 
+    # ═════════════════════════════════════════════════════════════════════════
+    # /tournament-set-team-channel-message
+    # ═════════════════════════════════════════════════════════════════════════
+
+    @app_commands.command(name="tournament-set-team-channel-message", description="Customize team channel welcome message (Tournament Admin only)")
+    @app_commands.describe(
+        tournament="Tournament name or initials",
+        message="Custom message to display when team channel is created",
+        empirical="Show user in response? (true=hidden, false=visible)"
+    )
+    @app_commands.autocomplete(tournament=tournament_name_autocomplete)
+    async def tournament_set_team_channel_message(
+        self,
+        interaction: discord.Interaction,
+        tournament: str,
+        message: str,
+        empirical: Optional[bool] = True
+    ):
+        """Set custom welcome message for team channels."""
+        
+        await interaction.response.defer(ephemeral=True)
+        
+        try:
+            # Get tournament
+            tournament_data = await get_tournament_or_raise(tournament, interaction.guild.id)
+            tournament_id = tournament_data['id']
+            
+            # Check if user is tournament admin or super admin
+            is_admin = await is_tournament_admin(interaction.user.id, tournament_id) or await is_super_admin(interaction.user.id)
+            if not is_admin:
+                await interaction.followup.send(
+                    embed=discord.Embed(
+                        title="❌ Permission Denied",
+                        description="Only tournament admins can customize tournament messages.",
+                        color=discord.Color.red()
+                    ),
+                    ephemeral=True
+                )
+                return
+            
+            pool = get_pool()
+            
+            # Update message
+            async with pool.acquire() as conn:
+                await conn.execute(
+                    "UPDATE tournament_settings SET team_channel_message = $1 WHERE tournament_id = $2",
+                    message, tournament_id
+                )
+            
+            log.info(f"✅ Set team channel message for {tournament_data['name']}")
+            
+            embed = discord.Embed(
+                title="✅ Message Updated",
+                description=f"Team channel welcome message for **{tournament_data['name']}** has been updated!",
+                color=discord.Color.green()
+            )
+            embed.add_field(name="New Message", value=message, inline=False)
+            
+            if not empirical:
+                admin_link = await fetch_player_link(self.bot, interaction.user.id, interaction.guild)
+                embed.add_field(name="Set By", value=admin_link, inline=False)
+            
+            await interaction.followup.send(embed=embed, ephemeral=True)
+            
+        except Exception as e:
+            log.error(f"❌ Error setting team channel message: {e}")
+            await interaction.followup.send(
+                embed=discord.Embed(
+                    title="❌ Error",
+                    description=str(e),
+                    color=discord.Color.red()
+                ),
+                ephemeral=True
+            )
+
+    # ═════════════════════════════════════════════════════════════════════════
+    # /tournament-set-match-channel-message
+    # ═════════════════════════════════════════════════════════════════════════
+
+    @app_commands.command(name="tournament-set-match-channel-message", description="Customize match channel announcement (Tournament Admin only)")
+    @app_commands.describe(
+        tournament="Tournament name or initials",
+        message="Custom message to display when match channel is created",
+        empirical="Show user in response? (true=hidden, false=visible)"
+    )
+    @app_commands.autocomplete(tournament=tournament_name_autocomplete)
+    async def tournament_set_match_channel_message(
+        self,
+        interaction: discord.Interaction,
+        tournament: str,
+        message: str,
+        empirical: Optional[bool] = True
+    ):
+        """Set custom announcement message for match channels."""
+        
+        await interaction.response.defer(ephemeral=True)
+        
+        try:
+            # Get tournament
+            tournament_data = await get_tournament_or_raise(tournament, interaction.guild.id)
+            tournament_id = tournament_data['id']
+            
+            # Check if user is tournament admin or super admin
+            is_admin = await is_tournament_admin(interaction.user.id, tournament_id) or await is_super_admin(interaction.user.id)
+            if not is_admin:
+                await interaction.followup.send(
+                    embed=discord.Embed(
+                        title="❌ Permission Denied",
+                        description="Only tournament admins can customize tournament messages.",
+                        color=discord.Color.red()
+                    ),
+                    ephemeral=True
+                )
+                return
+            
+            pool = get_pool()
+            
+            # Update message
+            async with pool.acquire() as conn:
+                await conn.execute(
+                    "UPDATE tournament_settings SET match_channel_message = $1 WHERE tournament_id = $2",
+                    message, tournament_id
+                )
+            
+            log.info(f"✅ Set match channel message for {tournament_data['name']}")
+            
+            embed = discord.Embed(
+                title="✅ Message Updated",
+                description=f"Match channel announcement for **{tournament_data['name']}** has been updated!",
+                color=discord.Color.green()
+            )
+            embed.add_field(name="New Message", value=message, inline=False)
+            
+            if not empirical:
+                admin_link = await fetch_player_link(self.bot, interaction.user.id, interaction.guild)
+                embed.add_field(name="Set By", value=admin_link, inline=False)
+            
+            await interaction.followup.send(embed=embed, ephemeral=True)
+            
+        except Exception as e:
+            log.error(f"❌ Error setting match channel message: {e}")
+            await interaction.followup.send(
+                embed=discord.Embed(
+                    title="❌ Error",
+                    description=str(e),
+                    color=discord.Color.red()
+                ),
+                ephemeral=True
+            )
+
 
 async def setup(bot: commands.Bot):
     """Load the cog."""

@@ -90,7 +90,9 @@ async def setup_schema() -> None:
                 ADD COLUMN IF NOT EXISTS max_team_members INTEGER,
                 ADD COLUMN IF NOT EXISTS teams_channel_id  BIGINT,
                 ADD COLUMN IF NOT EXISTS has_defensive_qualifier BOOLEAN DEFAULT FALSE,
-                ADD COLUMN IF NOT EXISTS defensive_qualifier_districts INTEGER[] DEFAULT ARRAY[0,1,2,3,4,5];
+                ADD COLUMN IF NOT EXISTS defensive_qualifier_districts INTEGER[] DEFAULT ARRAY[0,1,2,3,4,5],
+                ADD COLUMN IF NOT EXISTS team_channel_message TEXT DEFAULT 'A new team has been created! Welcome to the tournament.',
+                ADD COLUMN IF NOT EXISTS match_channel_message TEXT DEFAULT 'A new match has been created! Further announcements will be posted here.';
         """)
 
         await conn.execute("""

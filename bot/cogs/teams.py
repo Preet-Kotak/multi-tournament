@@ -175,11 +175,19 @@ class ApproveTeamView(discord.ui.View):
                             "UPDATE teams SET channel_id = $1 WHERE id = $2",
                             team_channel.id, self.team_id
                         )
+                        
+                        # Get custom team channel message from settings
+                        settings = await conn.fetchrow(
+                            "SELECT team_channel_message FROM tournament_settings WHERE tournament_id = $1",
+                            tournament_id
+                        )
                     
                     formatted_team_name = to_sans_serif_bold(team['name'])
+                    team_message = settings['team_channel_message'] if settings and settings['team_channel_message'] else "Welcome to the tournament!"
+                    
                     embed = discord.Embed(
                         title=f"👋 Welcome {formatted_team_name}!",
-                        description="hi",
+                        description=team_message,
                         color=discord.Color.green()
                     )
                     
