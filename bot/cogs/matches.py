@@ -299,6 +299,11 @@ class MatchCog(commands.Cog):
                         
                         match_message = settings['match_channel_message'] if settings and settings['match_channel_message'] else "Further announcements will be posted here."
                         
+                        # Replace placeholders in message
+                        match_message = match_message.replace("{team1_name}", t1['name'])
+                        match_message = match_message.replace("{team2_name}", t2['name'])
+                        match_message = match_message.replace("{match_id}", str(match_id))
+                        
                         announce = discord.Embed(
                             title=f"⚔️ {t1_squad} vs {t2_squad}",
                             description=(

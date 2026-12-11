@@ -185,6 +185,9 @@ class ApproveTeamView(discord.ui.View):
                     formatted_team_name = to_sans_serif_bold(team['name'])
                     team_message = settings['team_channel_message'] if settings and settings['team_channel_message'] else "Welcome to the tournament!"
                     
+                    # Replace {team_name} placeholder in message
+                    team_message = team_message.replace("{team_name}", team['name'])
+                    
                     embed = discord.Embed(
                         title=f"👋 Welcome {formatted_team_name}!",
                         description=team_message,
