@@ -454,17 +454,30 @@ class QualifierCog(commands.Cog):
     @app_commands.describe(
         team="The team",
         tournament="Tournament name or initials (defaults to active)",
+        type="Qualifier type: 'offensive' or 'defensive' (defaults to offensive)",
         empirical="Hide response? (default: True=hidden / False=public)",
     )
+    @app_commands.choices(type=[
+        app_commands.Choice(name="Offensive", value="offensive"),
+        app_commands.Choice(name="Defensive", value="defensive"),
+    ])
     async def qualifier_team_info(
         self,
         interaction: discord.Interaction,
         team: str,
         tournament: Optional[str] = None,
+        type: Optional[str] = "offensive",
         empirical: Optional[bool] = False,
     ):
         await interaction.response.defer(ephemeral=empirical)
         try:
+            # Normalize type parameter
+            team_type = str(type).lower() if type else "offensive"
+            if team_type not in ("offensive", "defensive"):
+                return await interaction.followup.send(
+                    embed=_error_embed("Type must be 'offensive' or 'defensive'."), ephemeral=True
+                )
+            
             tournament_data = await (get_tournament_or_raise(tournament) if tournament
                                      else get_active_tournament_or_raise(interaction.guild.id))
             tournament_id = tournament_data['id']
@@ -493,8 +506,8 @@ class QualifierCog(commands.Cog):
                     tournament_id,
                 )
                 rows = await conn.fetch(
-                    "SELECT district, stars, percent FROM qualifier_scores WHERE team_id = $1 AND tournament_id = $2",
-                    team_row['id'], tournament_id,
+                    "SELECT district, stars, percent FROM qualifier_scores WHERE team_id = $1 AND tournament_id = $2 AND qualifier_type = $3",
+                    team_row['id'], tournament_id, team_type,
                 )
 
             q_districts = (settings['qualifier_districts'] if settings and settings['qualifier_districts']
@@ -521,7 +534,7 @@ class QualifierCog(commands.Cog):
 
             await interaction.followup.send(
                 embed=discord.Embed(
-                    title=f"🎯 Qualifier Scores — {to_sans_serif_bold(team_row['name'])}",
+                    title=f"🎯 Qualifier Scores ({team_type.capitalize()}) — {to_sans_serif_bold(team_row['name'])}",
                     description="\n".join(lines),
                     color=discord.Color.blurple(),
                 )

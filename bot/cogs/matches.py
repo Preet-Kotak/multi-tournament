@@ -914,9 +914,11 @@ class MatchCog(commands.Cog):
                 # Also allow tournament admins to set bans
                 is_admin = await _is_admin(interaction.user.id, tournament_id)
 
+                # Enforce: only team leaders/co-leaders or tournament admins can ban
                 if not member_row and not is_admin:
+                    # User is either not on a team in this match, or is a member (not leader/co-leader)
                     return await interaction.followup.send(
-                        embed=_error_embed("Only team leaders/co-leaders of the teams in this match can set bans."), ephemeral=True
+                        embed=_error_embed("❌ Only **team leaders/co-leaders** can ban districts. Members cannot ban."), ephemeral=True
                     )
 
                 # Determine which team slot to fill
@@ -924,8 +926,11 @@ class MatchCog(commands.Cog):
                     # Admin must specify — just check which team they want via the team param
                     # For simplicity, treat as team1 if team1 not set, else team2
                     team_id = match['team1_id'] if not match['team1_ban'] else match['team2_id']
+                    log.info(f"🔧 Admin {interaction.user.id} banning for team {team_id}")
                 else:
                     team_id = member_row['team_id']
+                    role = member_row['role']
+                    log.info(f"🔧 {role.upper()} {interaction.user.id} banning for team {team_id}")
 
                 is_team1 = (team_id == match['team1_id'])
                 ban_col = 'team1_ban' if is_team1 else 'team2_ban'

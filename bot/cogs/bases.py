@@ -296,11 +296,31 @@ class BasesCog(commands.Cog):
             )
 
         action = "replaced" if replace else "submitted"
+        
+        # Check if this district is banned
+        is_banned = False
+        async with pool.acquire() as conn:
+            match_data = await conn.fetchrow(
+                "SELECT banned_districts, bans_revealed_at FROM matches WHERE id = $1",
+                match['id']
+            )
+            if match_data and match_data['banned_districts'] and district in match_data['banned_districts']:
+                is_banned = True
+        
+        title = "✅ Base Submitted"
+        description = f"Base for **{DISTRICT_NAMES[district]}** has been {action} ({submitted_count}/9)."
+        color = discord.Color.green()
+        
+        if is_banned:
+            title = "⚠️ Base Submitted (Banned District)"
+            description += f"\n\n⚠️ **This district is banned** and will not be attacked in this match."
+            color = discord.Color.orange()
+        
         await interaction.followup.send(
             embed=discord.Embed(
-                title="✅ Base Submitted",
-                description=f"Base for **{DISTRICT_NAMES[district]}** has been {action} ({submitted_count}/9).",
-                color=discord.Color.green(),
+                title=title,
+                description=description,
+                color=color,
             ),
             ephemeral=True,
         )
@@ -533,12 +553,17 @@ class BasesCog(commands.Cog):
 
             # One link + one image per embed, sequential
             for b in bases:
+                is_banned = match['banned_districts'] and b['district'] in match['banned_districts']
+                ban_badge = " 🚫 **BANNED**" if is_banned else ""
+                
                 embed = discord.Embed(
-                    title=f"🗺️ {DISTRICT_NAMES[b['district']]}",
-                    color=discord.Color.blurple(),
+                    title=f"🗺️ {DISTRICT_NAMES[b['district']]}{ban_badge}",
+                    color=discord.Color.red() if is_banned else discord.Color.blurple(),
                 )
                 embed.add_field(name="Team", value=team_record['name'], inline=True)
                 embed.add_field(name="Match", value=f"#{match['id']}", inline=True)
+                if is_banned:
+                    embed.add_field(name="Status", value="⚠️ This district is banned and will not be attacked.", inline=False)
                 embed.add_field(name="Link", value=b['link'] or "—", inline=False)
                 if b['screenshot_url']:
                     embed.set_image(url=b['screenshot_url'])
@@ -603,9 +628,16 @@ class BasesCog(commands.Cog):
             target_channel = self.bot.get_channel(match['match_channel_id']) if match['match_channel_id'] else None
 
             # Download all screenshots, send as ONE message with attachments
-            files, buffers, failed = [], [], []
+            # Skip banned districts
+            files, buffers, failed, banned_skipped = [], [], [], []
             async with aiohttp.ClientSession() as session:
                 for b in bases:
+                    # Check if district is banned
+                    is_banned = match['banned_districts'] and b['district'] in match['banned_districts']
+                    if is_banned:
+                        banned_skipped.append(b['district'])
+                        continue
+                    
                     try:
                         async with session.get(b['screenshot_url']) as resp:
                             if resp.status == 200:
@@ -635,6 +667,8 @@ class BasesCog(commands.Cog):
             await send_channel.send(content=message_text, files=files)
 
             result = f"✅ Sent {len(files)}/{len(bases)} bases for **{team_record['name']}** in Match #{match['id']}"
+            if banned_skipped:
+                result += f"\n🚫 Skipped {len(banned_skipped)} banned district(s): {', '.join(DISTRICT_NAMES[d] for d in banned_skipped)}"
             if failed:
                 result += f"\n⚠️ Failed districts: {', '.join(DISTRICT_NAMES[d] for d in failed)}"
             await interaction.followup.send(result)
@@ -837,9 +871,21 @@ class BasesCog(commands.Cog):
                         tid, match['id'],
                     )
                     s = {r['district'] for r in submitted}
-                    marks = "\n".join(
-                        f"{'✅' if d in s else '❌'} {DISTRICT_NAMES[d]}" for d in range(9)
-                    )
+                    
+                    # Mark banned districts differently
+                    marks_list = []
+                    for d in range(9):
+                        is_banned = match['banned_districts'] and d in match['banned_districts']
+                        is_submitted = d in s
+                        
+                        if is_banned:
+                            marks_list.append(f"🚫 {DISTRICT_NAMES[d]} (banned)")
+                        elif is_submitted:
+                            marks_list.append(f"✅ {DISTRICT_NAMES[d]}")
+                        else:
+                            marks_list.append(f"❌ {DISTRICT_NAMES[d]}")
+                    
+                    marks = "\n".join(marks_list)
                     return tname, marks, len(s)
 
                 lines = []
@@ -896,7 +942,7 @@ class BasesCog(commands.Cog):
                     team_filter_id = tf['id']
 
                 matches = await conn.fetch(
-                    """SELECT m.id, m.team1_id, m.team2_id,
+                    """SELECT m.id, m.team1_id, m.team2_id, m.banned_districts,
                               t1.name AS team1_name, t2.name AS team2_name
                        FROM matches m
                        JOIN teams t1 ON m.team1_id = t1.id
@@ -930,7 +976,9 @@ class BasesCog(commands.Cog):
                         )
 
                     submitted_districts = {r['district'] for r in submitted}
-                    missing = [d for d in range(9) if d not in submitted_districts]
+                    # Filter out banned districts from missing list
+                    banned = set(m['banned_districts'] or [])
+                    missing = [d for d in range(9) if d not in submitted_districts and d not in banned]
 
                     if not missing:
                         all_complete.append(f"{match_label}: **{team_record['name']}** ✅")
@@ -948,6 +996,11 @@ class BasesCog(commands.Cog):
                         color=discord.Color.orange(),
                     )
                     remind_embed.add_field(name="Missing Districts", value=missing_lines, inline=False)
+                    
+                    # Add note about banned districts if any exist
+                    if banned:
+                        banned_lines = "\n".join(f"🚫 {DISTRICT_NAMES[d]}" for d in sorted(banned))
+                        remind_embed.add_field(name="Banned Districts (not needed)", value=banned_lines, inline=False)
 
                     ping = role.mention if role else team_record['name']
                     try:
@@ -1052,7 +1105,7 @@ class BasesCog(commands.Cog):
             pool = get_pool()
             async with pool.acquire() as conn:
                 matches = await conn.fetch(
-                    """SELECT m.id, m.tournament_id, m.scheduled_time,
+                    """SELECT m.id, m.tournament_id, m.scheduled_time, m.banned_districts,
                               t1.id AS team1_id, t1.name AS team1_name,
                               t1.channel_id AS team1_channel, t1.role_id AS team1_role,
                               t2.id AS team2_id, t2.name AS team2_name,
@@ -1099,7 +1152,8 @@ class BasesCog(commands.Cog):
                             tid, match_id,
                         )
                         submitted_districts = {r['district'] for r in submitted}
-                        missing = [d for d in range(9) if d not in submitted_districts]
+                        banned = set(match['banned_districts'] or [])
+                        missing = [d for d in range(9) if d not in submitted_districts and d not in banned]
 
                         if not missing:
                             reminder_summary.append(f"**{tname}**: ✅ All bases submitted")
@@ -1133,6 +1187,11 @@ class BasesCog(commands.Cog):
                             color=discord.Color.orange(),
                         )
                         remind_embed.add_field(name="Missing Districts", value=missing_lines, inline=False)
+                        
+                        # Add note about banned districts if any exist
+                        if banned:
+                            banned_lines = "\n".join(f"🚫 {DISTRICT_NAMES[d]}" for d in sorted(banned))
+                            remind_embed.add_field(name="Banned Districts (not needed)", value=banned_lines, inline=False)
 
                         role = guild.get_role(trole) if trole else None
                         ping = role.mention if role else tname

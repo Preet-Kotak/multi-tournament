@@ -70,7 +70,7 @@ TOURNAMENT_ADMIN_COMMANDS = [
     ("/team-roster-add",          "Add a member to a team roster"),
     ("/team-roster-remove",       "Remove a member from a team roster"),
     # Qualifier
-    ("/qualifier-submit",         "Submit qualifier scores for a team"),
+    ("/qualifier-submit",         "Submit qualifier scores for a team (choose type: offensive/defensive)"),
     # Channel Customization
     ("/tournament-set-team-msg",  "Customize team channel welcome message"),
     ("/tournament-set-match-msg", "Customize match channel announcement"),
@@ -93,8 +93,8 @@ PARTICIPANT_COMMANDS = [
     ("/team-info",                "Get your team's details"),
     ("/team-roster",              "View your team's roster"),
     # Qualifier
-    ("/qualifier-lb",             "Qualifier leaderboard"),
-    ("/qualifier-team-info",      "Your team's per-district qualifier scores"),
+    ("/qualifier-lb",             "Qualifier leaderboard (choose type: offensive/defensive)"),
+    ("/qualifier-team-info",      "Your team's per-district qualifier scores (choose type: offensive/defensive)"),
     ("/qualifier-district-lb",    "Qualifier rankings for one district"),
     # Timezones
     ("/timezone-set",             "Set your timezone offset"),
