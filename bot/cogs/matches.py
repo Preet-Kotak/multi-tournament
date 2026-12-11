@@ -941,6 +941,15 @@ class MatchCog(commands.Cog):
                 # Reload to check if both bans are now set
                 match = await conn.fetchrow("SELECT * FROM matches WHERE id = $1", mid)
                 
+                # Update banned_districts array: add this ban to it (or create array if first ban)
+                current_banned = match['banned_districts'] or []
+                if district_num not in current_banned:
+                    current_banned.append(district_num)
+                    await conn.execute(
+                        "UPDATE matches SET banned_districts = $1 WHERE id = $2",
+                        sorted(current_banned), mid
+                    )
+                
                 # Get log settings in same connection
                 log_settings = await conn.fetchrow(
                     "SELECT admin_log_channel_id FROM tournament_settings WHERE tournament_id = $1",
@@ -982,20 +991,19 @@ class MatchCog(commands.Cog):
             await interaction.followup.send(embed=_error_embed(str(e)), ephemeral=True)
 
     async def _try_reveal_bans(self, match: dict, guild: discord.Guild, tournament_id: int):
-        """Reveal bans in match channel if both teams have set them."""
+        """Mark bans as revealed and announce in match channel when both teams have set them."""
         if match['team1_ban'] is None or match['team2_ban'] is None:
             return
 
         from bot.utils.constants import DISTRICT_NAMES
         pool = get_pool()
 
-        # Mark bans revealed and store final banned_districts
-        banned = [match['team1_ban'], match['team2_ban']]
+        # Mark bans as revealed (banned_districts already populated when each ban was set)
         async with pool.acquire() as conn:
-            await conn.execute("""
-                UPDATE matches SET banned_districts = $1, bans_revealed_at = NOW()
-                WHERE id = $2
-            """, banned, match['id'])
+            await conn.execute(
+                "UPDATE matches SET bans_revealed_at = NOW() WHERE id = $1",
+                match['id']
+            )
 
             t1 = await conn.fetchrow("SELECT name FROM teams WHERE id = $1", match['team1_id'])
             t2 = await conn.fetchrow("SELECT name FROM teams WHERE id = $1", match['team2_id'])
