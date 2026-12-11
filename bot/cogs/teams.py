@@ -179,7 +179,7 @@ class ApproveTeamView(discord.ui.View):
                         # Get custom team channel message from settings
                         settings = await conn.fetchrow(
                             "SELECT team_channel_message FROM tournament_settings WHERE tournament_id = $1",
-                            tournament_id
+                            self.tournament_id
                         )
                     
                     formatted_team_name = to_sans_serif_bold(team['name'])
