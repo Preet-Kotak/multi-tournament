@@ -133,7 +133,7 @@ class MatchCog(commands.Cog):
 
     @tasks.loop(minutes=30)
     async def ban_reveal_task(self):
-        """Auto-reveal bans after 24 hours if only one or neither team has banned."""
+        """Auto-reveal bans after 24 hours if match was created >24h ago."""
         try:
             from bot.utils.constants import DISTRICT_NAMES
             pool = get_pool()
@@ -147,30 +147,39 @@ class MatchCog(commands.Cog):
                     WHERE m.status IN ('pending', 'scheduled')
                         AND m.bans_revealed_at IS NULL
                         AND m.created_at < NOW() - INTERVAL '24 hours'
-                        AND (m.team1_ban IS NOT NULL OR m.team2_ban IS NOT NULL)
                 """)
 
             for match in pending:
-                banned = [d for d in [match['team1_ban'], match['team2_ban']] if d is not None]
-                if not banned:
+                # Only process if at least one team banned
+                if match['team1_ban'] is None and match['team2_ban'] is None:
                     continue
 
+                # Collect banned districts
+                banned = []
+                if match['team1_ban'] is not None:
+                    banned.append(match['team1_ban'])
+                if match['team2_ban'] is not None:
+                    banned.append(match['team2_ban'])
+
+                # Update database
                 async with pool.acquire() as conn:
                     await conn.execute("""
                         UPDATE matches SET banned_districts = $1, bans_revealed_at = NOW()
                         WHERE id = $2
                     """, banned, match['id'])
 
+                # Post to match channel
                 if match.get('match_channel_id'):
                     channel = self.bot.get_channel(match['match_channel_id'])
                     if channel:
-                        t1_ban_str = DISTRICT_NAMES[match['team1_ban']] if match['team1_ban'] is not None else "None"
-                        t2_ban_str = DISTRICT_NAMES[match['team2_ban']] if match['team2_ban'] is not None else "None"
+                        t1_ban_str = DISTRICT_NAMES[match['team1_ban']] if match['team1_ban'] is not None else "❌ No ban"
+                        t2_ban_str = DISTRICT_NAMES[match['team2_ban']] if match['team2_ban'] is not None else "❌ No ban"
+                        
                         embed = discord.Embed(
-                            title="🚫 District Bans Revealed (24h Auto)",
+                            title="🚫 District Bans Revealed (24h Auto-Reveal)",
                             description=(
-                                f"**{match['team1_name']}** ban: **{t1_ban_str}**\n"
-                                f"**{match['team2_name']}** ban: **{t2_ban_str}**\n\n"
+                                f"**{match['team1_name']}** banned: **{t1_ban_str}**\n"
+                                f"**{match['team2_name']}** banned: **{t2_ban_str}**\n\n"
                                 f"These districts will **not** count for this match."
                             ),
                             color=discord.Color.red(),

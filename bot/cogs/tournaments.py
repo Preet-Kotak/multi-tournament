@@ -1135,7 +1135,7 @@ class TournamentCog(commands.Cog):
     # /tournament-set-team-channel-message
     # ═════════════════════════════════════════════════════════════════════════
 
-    @app_commands.command(name="tournament-set-team-channel-message", description="Customize team channel welcome message (Tournament Admin only)")
+    @app_commands.command(name="tournament-set-team-msg", description="Customize team channel welcome message (Tournament Admin only)")
     @app_commands.describe(
         tournament="Tournament name or initials",
         message="Custom message to display when team channel is created",
@@ -1210,7 +1210,7 @@ class TournamentCog(commands.Cog):
     # /tournament-set-match-channel-message
     # ═════════════════════════════════════════════════════════════════════════
 
-    @app_commands.command(name="tournament-set-match-channel-message", description="Customize match channel announcement (Tournament Admin only)")
+    @app_commands.command(name="tournament-set-match-msg", description="Customize match channel announcement (Tournament Admin only)")
     @app_commands.describe(
         tournament="Tournament name or initials",
         message="Custom message to display when match channel is created",

@@ -252,6 +252,7 @@ async def setup_schema() -> None:
             ("team1_ban", "INTEGER"),
             ("team2_ban", "INTEGER"),
             ("bans_revealed_at", "TIMESTAMP"),
+            ("created_at", "TIMESTAMP DEFAULT NOW()"),
         ]:
             try:
                 await conn.execute(f"ALTER TABLE matches ADD COLUMN IF NOT EXISTS {col} {col_type};")
