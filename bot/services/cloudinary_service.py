@@ -5,6 +5,7 @@ Handles image uploads to Cloudinary and URL storage.
 """
 
 import logging
+import asyncio
 import cloudinary
 import cloudinary.uploader
 from bot.config import CLOUDINARY_CLOUD_NAME, CLOUDINARY_API_KEY, CLOUDINARY_API_SECRET
@@ -33,7 +34,7 @@ async def upload_image_to_cloudinary(file_path: str, public_id: str, folder: str
     Upload an image to Cloudinary.
     
     Args:
-        file_path: Local file path to upload
+        file_path: Local file path or URL to upload
         public_id: Public ID for the image (e.g., "team-123-logo")
         folder: Cloudinary folder name
     
@@ -41,11 +42,13 @@ async def upload_image_to_cloudinary(file_path: str, public_id: str, folder: str
         str: Cloudinary URL
     """
     try:
-        result = cloudinary.uploader.upload(
+        # cloudinary.uploader.upload is synchronous — run in thread to avoid blocking
+        result = await asyncio.to_thread(
+            cloudinary.uploader.upload,
             file_path,
             public_id=public_id,
             folder=folder,
-            overwrite=True
+            overwrite=True,
         )
         
         url = result.get('secure_url')

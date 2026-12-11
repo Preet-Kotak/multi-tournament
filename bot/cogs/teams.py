@@ -183,7 +183,9 @@ class ApproveTeamView(discord.ui.View):
                         color=discord.Color.green()
                     )
                     
-                    await team_channel.send(embed=embed)
+                    # Ping team role outside embed
+                    ping_content = f"<@&{team_role.id}>" if team_role else ""
+                    await team_channel.send(content=ping_content, embed=embed)
                     
                     log.info(f"✅ Approved team {team['name']} and created channel")
             
@@ -256,8 +258,6 @@ async def announce_team(bot, guild, tournament_id: int, team_id: int) -> bool:
         color=discord.Color.green()
     )
     announce_embed.add_field(name="Roster", value=roster_text or "No members", inline=False)
-    if team['channel_id']:
-        announce_embed.add_field(name="Team Channel", value=f"<#{team['channel_id']}>", inline=True)
     if team['logo_url']:
         announce_embed.set_image(url=team['logo_url'])
     

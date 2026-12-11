@@ -161,9 +161,7 @@ async def upload_screenshot(attachment: discord.Attachment, cloudinary_enabled: 
         return None
     try:
         public_id = f"base_{attachment.id}"
-        url = await asyncio.to_thread(
-            upload_image_to_cloudinary, attachment.url, public_id, "tournament_bases"
-        )
+        url = await upload_image_to_cloudinary(attachment.url, public_id, "tournament_bases")
         return url
     except Exception as e:
         log.warning(f"Cloudinary upload failed: {e}")

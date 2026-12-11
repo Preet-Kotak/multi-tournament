@@ -319,6 +319,29 @@ async def validate_district_in_tournament(conn, district_num: int, tournament_id
     return district_num in settings['enabled_districts']
 
 
+async def validate_district_in_match(conn, district_num: int, match_id: int, tournament_id: int) -> tuple[bool, str]:
+    """
+    Check district is enabled in tournament AND not banned for this match.
+    Returns (is_valid, error_message).
+    """
+    settings = await conn.fetchrow(
+        "SELECT enabled_districts FROM tournament_settings WHERE tournament_id = $1",
+        tournament_id,
+    )
+    if settings and settings['enabled_districts']:
+        if district_num not in settings['enabled_districts']:
+            return False, f"District {district_num} is not enabled in this tournament."
+
+    match = await conn.fetchrow(
+        "SELECT banned_districts FROM matches WHERE id = $1", match_id
+    )
+    if match and match['banned_districts'] and district_num in match['banned_districts']:
+        from bot.utils.constants import DISTRICT_NAMES
+        return False, f"**{DISTRICT_NAMES[district_num]}** is banned for this match."
+
+    return True, ""
+
+
 # ─────────────────────────────────────────────────────────────────────────────
 # Modal
 # ─────────────────────────────────────────────────────────────────────────────
@@ -533,11 +556,10 @@ class AttacksCog(commands.Cog):
                         embed=_error_embed(f"Match is `{match['status']}` — must be active to log attacks."), ephemeral=True
                     )
 
-                # District must be enabled in this tournament
-                if not await validate_district_in_tournament(conn, district_num, tournament_id):
-                    return await interaction.followup.send(
-                        embed=_error_embed(f"District {district_num} is not enabled in this tournament."), ephemeral=True
-                    )
+                # District must be enabled in this tournament and not banned
+                valid, err = await validate_district_in_match(conn, district_num, match['id'], tournament_id)
+                if not valid:
+                    return await interaction.followup.send(embed=_error_embed(err), ephemeral=True)
 
                 # Team must be in this match and this tournament
                 team_record = await conn.fetchrow(
