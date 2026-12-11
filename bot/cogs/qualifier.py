@@ -154,7 +154,7 @@ class QualifierSubmitModal(discord.ui.Modal, title="Qualifier Scores"):
     """Single text field with all district scores (colon format)."""
 
     def __init__(self, bot, tournament_id: int, tournament_name: str,
-                 team_id: int, team_name: str, qualifier_districts: list, existing: dict):
+                 team_id: int, team_name: str, qualifier_districts: list, existing: dict, qualifier_type: str = "offensive"):
         super().__init__()
         self.bot = bot
         self.tournament_id = tournament_id
@@ -162,6 +162,7 @@ class QualifierSubmitModal(discord.ui.Modal, title="Qualifier Scores"):
         self.team_id = team_id
         self.team_name = team_name
         self.qualifier_districts = qualifier_districts
+        self.qualifier_type = qualifier_type
 
         # Prefill with existing scores
         default_lines = []
@@ -213,13 +214,13 @@ class QualifierSubmitModal(discord.ui.Modal, title="Qualifier Scores"):
                 # Upsert using district integer (not name)
                 await conn.execute(
                     """INSERT INTO qualifier_scores
-                           (team_id, district, stars, percent, submitted_by, tournament_id)
-                       VALUES ($1, $2, $3, $4, $5, $6)
-                       ON CONFLICT (team_id, district)
+                           (team_id, district, stars, percent, submitted_by, tournament_id, qualifier_type)
+                       VALUES ($1, $2, $3, $4, $5, $6, $7)
+                       ON CONFLICT (team_id, district, qualifier_type)
                        DO UPDATE SET stars = $3, percent = $4,
                                      submitted_by = $5, submitted_at = NOW()""",
                     self.team_id, district_num, stars, percent,
-                    interaction.user.id, self.tournament_id,
+                    interaction.user.id, self.tournament_id, self.qualifier_type,
                 )
 
         # Confirmation embed listing saved scores
@@ -271,16 +272,29 @@ class QualifierCog(commands.Cog):
     @app_commands.describe(
         team="The team to submit scores for",
         tournament="Tournament name or initials (defaults to active)",
+        type="Qualifier type: 'offensive' or 'defensive' (defaults to offensive)",
         empirical="Hide response? (default: True=hidden / False=public)",
     )
+    @app_commands.choices(type=[
+        app_commands.Choice(name="Offensive", value="offensive"),
+        app_commands.Choice(name="Defensive", value="defensive"),
+    ])
     async def qualifier_submit(
         self,
         interaction: discord.Interaction,
         team: str,
         tournament: Optional[str] = None,
+        type: Optional[str] = "offensive",
         empirical: Optional[bool] = True,
     ):
         try:
+            # Normalize type parameter
+            qualifier_type = str(type).lower() if type else "offensive"
+            if qualifier_type not in ("offensive", "defensive"):
+                return await interaction.response.send_message(
+                    embed=_error_embed("Type must be 'offensive' or 'defensive'."), ephemeral=True
+                )
+            
             tournament_data = await (get_tournament_or_raise(tournament) if tournament
                                      else get_active_tournament_or_raise(interaction.guild.id))
             tournament_id = tournament_data['id']
@@ -307,15 +321,15 @@ class QualifierCog(commands.Cog):
                     )
 
                 settings = await conn.fetchrow(
-                    "SELECT qualifier_districts, has_qualifiers FROM tournament_settings WHERE tournament_id = $1",
+                    "SELECT qualifier_districts, has_qualifiers, has_defensive_qualifier FROM tournament_settings WHERE tournament_id = $1",
                     tournament_id,
                 )
 
                 # Existing scores (to prefill the modal)
                 existing = {}
                 for r in await conn.fetch(
-                    "SELECT district, stars, percent FROM qualifier_scores WHERE team_id = $1 AND tournament_id = $2",
-                    team_row['id'], tournament_id,
+                    "SELECT district, stars, percent FROM qualifier_scores WHERE team_id = $1 AND tournament_id = $2 AND qualifier_type = $3",
+                    team_row['id'], tournament_id, qualifier_type,
                 ):
                     d = resolve_district(r['district'])
                     if d is not None:
@@ -325,6 +339,12 @@ class QualifierCog(commands.Cog):
                 return await interaction.response.send_message(
                     embed=_error_embed(f"{tournament_data['name']} has qualifiers disabled."), ephemeral=True
                 )
+            
+            # Check if defensive qualifier is enabled for defensive type
+            if qualifier_type == "defensive" and (not settings or not settings['has_defensive_qualifier']):
+                return await interaction.response.send_message(
+                    embed=_error_embed(f"{tournament_data['name']} does not have defensive qualifier enabled."), ephemeral=True
+                )
 
             q_districts = (settings['qualifier_districts'] if settings and settings['qualifier_districts']
                            else [resolve_district(n) for n in QUALIFIER_DISTRICTS])
@@ -332,7 +352,7 @@ class QualifierCog(commands.Cog):
 
             modal = QualifierSubmitModal(
                 self.bot, tournament_id, tournament_data['name'],
-                team_row['id'], team_row['name'], q_districts, existing,
+                team_row['id'], team_row['name'], q_districts, existing, qualifier_type,
             )
             await interaction.response.send_modal(modal)
 
@@ -349,16 +369,23 @@ class QualifierCog(commands.Cog):
     @app_commands.autocomplete(tournament=tournament_name_autocomplete_global)
     @app_commands.describe(
         tournament="Tournament name or initials (defaults to active)",
+        type="Leaderboard type: 'offensive' (high score wins) or 'defensive' (low score wins) — defaults to offensive",
         empirical="Hide response? (default: True=hidden / False=public)",
     )
     async def qualifier_lb(
         self,
         interaction: discord.Interaction,
         tournament: Optional[str] = None,
+        type: Optional[str] = "offensive",
         empirical: Optional[bool] = False,
     ):
         await interaction.response.defer(ephemeral=empirical)
         try:
+            # Normalize type parameter
+            lb_type = str(type).lower() if type else "offensive"
+            if lb_type not in ("offensive", "defensive"):
+                return await interaction.followup.send(embed=_error_embed("Type must be 'offensive' or 'defensive'."), ephemeral=True)
+
             tournament_data = await (get_tournament_or_raise(tournament) if tournament
                                      else get_active_tournament_or_raise(interaction.guild.id))
             tournament_id = tournament_data['id']
@@ -379,17 +406,20 @@ class QualifierCog(commands.Cog):
 
             pool = get_pool()
             async with pool.acquire() as conn:
+                # For offensive: sort DESC (high wins)
+                # For defensive: sort ASC (low wins)
+                sort_order = "ASC" if lb_type == "defensive" else "DESC"
                 rows = await conn.fetch(
-                    """SELECT t.name AS team_name,
+                    f"""SELECT t.name AS team_name,
                               SUM(qs.stars) AS total_stars,
                               SUM(qs.percent) AS total_percent,
                               COUNT(*) AS districts_submitted
                        FROM qualifier_scores qs
                        JOIN teams t ON qs.team_id = t.id
-                       WHERE qs.tournament_id = $1
+                       WHERE qs.tournament_id = $1 AND qs.qualifier_type = $2
                        GROUP BY t.id, t.name
-                       ORDER BY total_stars DESC, total_percent DESC""",
-                    tournament_id,
+                       ORDER BY total_stars {sort_order}, total_percent {sort_order}""",
+                    tournament_id, lb_type,
                 )
 
             if not rows:
@@ -402,9 +432,10 @@ class QualifierCog(commands.Cog):
                 for i, r in enumerate(rows, 1)
             ]
 
+            type_title = "Defensive" if lb_type == "defensive" else "Offensive"
             await interaction.followup.send(
                 embed=discord.Embed(
-                    title=f"🎯 Qualifier Leaderboard — {tournament_data['name']}",
+                    title=f"🎯 Qualifier Leaderboard ({type_title}) — {tournament_data['name']}",
                     description="\n".join(lines),
                     color=discord.Color.gold(),
                 )

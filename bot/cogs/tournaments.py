@@ -194,6 +194,7 @@ class TournamentCog(commands.Cog):
     @app_commands.describe(
         tournament="Tournament name or initials",
         has_qualifiers="Enable qualifier round? (true/false)",
+        has_defensive_qualifier="Enable defensive qualifier leaderboard? (true/false)",
         min_members="Minimum members per team (optional)",
         max_members="Maximum members per team (optional)",
         empirical="Show user in response? (true=hidden, false=visible)"
@@ -204,6 +205,7 @@ class TournamentCog(commands.Cog):
         interaction: discord.Interaction,
         tournament: str,
         has_qualifiers: bool = True,
+        has_defensive_qualifier: Optional[bool] = False,
         min_members: Optional[int] = None,
         max_members: Optional[int] = None,
         empirical: Optional[bool] = True
@@ -237,10 +239,10 @@ class TournamentCog(commands.Cog):
                 await conn.execute(
                     """
                     UPDATE tournament_settings 
-                    SET has_qualifiers = $1, min_team_members = $2, max_team_members = $3, updated_at = NOW()
-                    WHERE tournament_id = $4
+                    SET has_qualifiers = $1, has_defensive_qualifier = $2, min_team_members = $3, max_team_members = $4, updated_at = NOW()
+                    WHERE tournament_id = $5
                     """,
-                    has_qualifiers, min_members, max_members, tournament_id
+                    has_qualifiers, has_defensive_qualifier, min_members, max_members, tournament_id
                 )
                 
                 # Get the qualifier districts
@@ -249,7 +251,7 @@ class TournamentCog(commands.Cog):
                     tournament_id
                 )
             
-            log.info(f"✅ Configured tournament {tournament_data['name']}: qualifiers={has_qualifiers}, min={min_members}, max={max_members}")
+            log.info(f"✅ Configured tournament {tournament_data['name']}: qualifiers={has_qualifiers}, defensive_qualifier={has_defensive_qualifier}, min={min_members}, max={max_members}")
             
             embed = discord.Embed(
                 title="✅ Tournament Configured",
@@ -259,6 +261,7 @@ class TournamentCog(commands.Cog):
             embed.add_field(name="Tournament", value=tournament_data['name'], inline=True)
             embed.add_field(name="Initials", value=tournament_data['initials'], inline=True)
             embed.add_field(name="Qualifiers", value="✅ Enabled" if has_qualifiers else "❌ Disabled", inline=True)
+            embed.add_field(name="Defensive Leaderboard", value="✅ Enabled" if has_defensive_qualifier else "❌ Disabled", inline=True)
             
             # Show districts involved in qualifiers if enabled
             if has_qualifiers and settings and settings['qualifier_districts']:
@@ -297,19 +300,24 @@ class TournamentCog(commands.Cog):
     @app_commands.describe(
         tournament="Tournament name or initials",
         districts="Districts as comma-separated numbers (e.g., '0,1,2,3,4,5')",
-        has_qualifiers="Set as qualifier districts (true) or enabled districts (false)",
+        type="District type: 'matches' (enabled), 'qualifier', or 'defensive_qualifier'",
         empirical="Show user in response? (true=hidden, false=visible)"
     )
     @app_commands.autocomplete(tournament=tournament_name_autocomplete)
+    @app_commands.choices(type=[
+        app_commands.Choice(name="Matches (Enabled Districts)", value="matches"),
+        app_commands.Choice(name="Qualifier", value="qualifier"),
+        app_commands.Choice(name="Defensive Qualifier", value="defensive_qualifier"),
+    ])
     async def tournament_set_districts(
         self,
         interaction: discord.Interaction,
         tournament: str,
         districts: str,
-        has_qualifiers: bool = True,
+        type: str = "matches",
         empirical: Optional[bool] = True
     ):
-        """Set districts for a tournament (qualifier or enabled)."""
+        """Set districts for a tournament (matches, qualifier, or defensive_qualifier)."""
         
         await interaction.response.defer(ephemeral=True)
         
@@ -347,15 +355,27 @@ class TournamentCog(commands.Cog):
                 )
                 return
             
-            pool = get_pool()
+            # Map type to column name
+            type_mapping = {
+                "matches": ("enabled_districts", "Matches (Enabled)"),
+                "qualifier": ("qualifier_districts", "Qualifier"),
+                "defensive_qualifier": ("defensive_qualifier_districts", "Defensive Qualifier"),
+            }
             
-            # Update appropriate column based on has_qualifiers
-            if has_qualifiers:
-                column = "qualifier_districts"
-                district_type = "Qualifier"
-            else:
-                column = "enabled_districts"
-                district_type = "Enabled"
+            if type not in type_mapping:
+                await interaction.followup.send(
+                    embed=discord.Embed(
+                        title="❌ Invalid Type",
+                        description="Type must be 'matches', 'qualifier', or 'defensive_qualifier'",
+                        color=discord.Color.red()
+                    ),
+                    ephemeral=True
+                )
+                return
+            
+            column, district_type_label = type_mapping[type]
+            
+            pool = get_pool()
             
             # Update database (districts as array)
             async with pool.acquire() as conn:
@@ -368,18 +388,18 @@ class TournamentCog(commands.Cog):
                     district_list, tournament_id
                 )
             
-            log.info(f"✅ Set {district_type} districts for {tournament_data['name']}: {district_list}")
+            log.info(f"✅ Set {district_type_label} districts for {tournament_data['name']}: {district_list}")
             
             # Format districts for display
             districts_text = ", ".join([f"District {d}" for d in sorted(district_list)])
             
             embed = discord.Embed(
                 title="✅ Districts Set",
-                description=f"{district_type} districts for tournament '{tournament_data['name']}' have been configured!",
+                description=f"{district_type_label} districts for tournament '{tournament_data['name']}' have been configured!",
                 color=discord.Color.green()
             )
             embed.add_field(name="Tournament", value=tournament_data['name'], inline=True)
-            embed.add_field(name="Type", value=district_type, inline=True)
+            embed.add_field(name="Type", value=district_type_label, inline=True)
             embed.add_field(name="Districts", value=districts_text, inline=False)
             
             if not empirical:

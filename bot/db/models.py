@@ -88,7 +88,9 @@ async def setup_schema() -> None:
             ALTER TABLE tournament_settings
                 ADD COLUMN IF NOT EXISTS min_team_members INTEGER,
                 ADD COLUMN IF NOT EXISTS max_team_members INTEGER,
-                ADD COLUMN IF NOT EXISTS teams_channel_id  BIGINT;
+                ADD COLUMN IF NOT EXISTS teams_channel_id  BIGINT,
+                ADD COLUMN IF NOT EXISTS has_defensive_qualifier BOOLEAN DEFAULT FALSE,
+                ADD COLUMN IF NOT EXISTS defensive_qualifier_districts INTEGER[] DEFAULT ARRAY[0,1,2,3,4,5];
         """)
 
         await conn.execute("""
@@ -241,21 +243,40 @@ async def setup_schema() -> None:
             log.info(f"  ○ settings unique index skipped: {e}")
 
         # ─────────────────────────────────────────────────────────────────────
+        # matches — add banned_districts and ban columns if missing
+        # ─────────────────────────────────────────────────────────────────────
+        for col, col_type in [
+            ("banned_districts", "INTEGER[]"),
+            ("team1_ban", "INTEGER"),
+            ("team2_ban", "INTEGER"),
+            ("bans_revealed_at", "TIMESTAMP"),
+        ]:
+            try:
+                await conn.execute(f"ALTER TABLE matches ADD COLUMN IF NOT EXISTS {col} {col_type};")
+            except Exception as e:
+                log.info(f"  ○ matches.{col} skipped: {e}")
+
+        # ─────────────────────────────────────────────────────────────────────
         # qualifier_scores — one score per team per district (for upserts)
         # ─────────────────────────────────────────────────────────────────────
+        await conn.execute("""
+            ALTER TABLE qualifier_scores
+                ADD COLUMN IF NOT EXISTS qualifier_type VARCHAR(20) DEFAULT 'offensive';
+        """)
+        
         try:
             # Remove duplicates (keep the latest submission per team/district)
             await conn.execute("""
                 DELETE FROM qualifier_scores qs
                 WHERE qs.id NOT IN (
-                    SELECT DISTINCT ON (team_id, district) id
+                    SELECT DISTINCT ON (team_id, district, qualifier_type) id
                     FROM qualifier_scores
-                    ORDER BY team_id, district, submitted_at DESC
+                    ORDER BY team_id, district, qualifier_type, submitted_at DESC
                 );
             """)
             await conn.execute("""
-                CREATE UNIQUE INDEX IF NOT EXISTS idx_qualifier_scores_team_district
-                    ON qualifier_scores(team_id, district);
+                CREATE UNIQUE INDEX IF NOT EXISTS idx_qualifier_scores_team_district_type
+                    ON qualifier_scores(team_id, district, qualifier_type);
             """)
         except Exception as e:
             log.info(f"  ○ qualifier_scores dedupe/index skipped: {e}")

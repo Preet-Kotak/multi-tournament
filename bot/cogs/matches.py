@@ -23,6 +23,8 @@ from bot.utils import (
 from bot.utils.discord_helpers import fetch_player_link
 from bot.utils.text_formatting import to_bold_serif, to_sans_serif_bold
 from bot.utils.cache import cached_autocomplete
+from discord.ext import tasks
+from bot.cogs.attacks import district_autocomplete
 
 log = logging.getLogger(__name__)
 
@@ -124,6 +126,65 @@ class MatchCog(commands.Cog):
 
     def __init__(self, bot: commands.Bot):
         self.bot = bot
+        self.ban_reveal_task.start()
+
+    def cog_unload(self):
+        self.ban_reveal_task.cancel()
+
+    @tasks.loop(minutes=30)
+    async def ban_reveal_task(self):
+        """Auto-reveal bans after 24 hours if only one or neither team has banned."""
+        try:
+            from bot.utils.constants import DISTRICT_NAMES
+            pool = get_pool()
+            async with pool.acquire() as conn:
+                # Find matches that are pending/scheduled, created >24h ago, bans not yet revealed
+                pending = await conn.fetch("""
+                    SELECT m.*, t1.name AS team1_name, t2.name AS team2_name
+                    FROM matches m
+                    JOIN teams t1 ON m.team1_id = t1.id
+                    JOIN teams t2 ON m.team2_id = t2.id
+                    WHERE m.status IN ('pending', 'scheduled')
+                        AND m.bans_revealed_at IS NULL
+                        AND m.created_at < NOW() - INTERVAL '24 hours'
+                        AND (m.team1_ban IS NOT NULL OR m.team2_ban IS NOT NULL)
+                """)
+
+            for match in pending:
+                banned = [d for d in [match['team1_ban'], match['team2_ban']] if d is not None]
+                if not banned:
+                    continue
+
+                async with pool.acquire() as conn:
+                    await conn.execute("""
+                        UPDATE matches SET banned_districts = $1, bans_revealed_at = NOW()
+                        WHERE id = $2
+                    """, banned, match['id'])
+
+                if match.get('match_channel_id'):
+                    channel = self.bot.get_channel(match['match_channel_id'])
+                    if channel:
+                        t1_ban_str = DISTRICT_NAMES[match['team1_ban']] if match['team1_ban'] is not None else "None"
+                        t2_ban_str = DISTRICT_NAMES[match['team2_ban']] if match['team2_ban'] is not None else "None"
+                        embed = discord.Embed(
+                            title="🚫 District Bans Revealed (24h Auto)",
+                            description=(
+                                f"**{match['team1_name']}** ban: **{t1_ban_str}**\n"
+                                f"**{match['team2_name']}** ban: **{t2_ban_str}**\n\n"
+                                f"These districts will **not** count for this match."
+                            ),
+                            color=discord.Color.red(),
+                        )
+                        try:
+                            await channel.send(embed=embed)
+                        except Exception as e:
+                            log.warning(f"Could not auto-reveal bans for match #{match['id']}: {e}")
+        except Exception as e:
+            log.error(f"❌ ban_reveal_task error: {e}", exc_info=True)
+
+    @ban_reveal_task.before_loop
+    async def before_ban_reveal(self):
+        await self.bot.wait_until_ready()
 
     # ═════════════════════════════════════════════════════════════════════════
     # /match-create
@@ -200,14 +261,23 @@ class MatchCog(commands.Cog):
                             reason=f"Match #{match_id}: {t1['name']} vs {t2['name']}"
                         )
 
-                        # Get participant role for pings
+                        # Get team roles and participant role for pings
                         async with pool.acquire() as conn:
                             role_settings = await conn.fetchrow(
                                 "SELECT participant_role_id FROM tournament_settings WHERE tournament_id = $1",
                                 tournament_id
                             )
+                            t1_role_id = await conn.fetchval("SELECT role_id FROM teams WHERE id = $1", t1['id'])
+                            t2_role_id = await conn.fetchval("SELECT role_id FROM teams WHERE id = $1", t2['id'])
 
-                        # Ping both teams + placeholder embed
+                        # Ping both teams outside embed
+                        ping_parts = []
+                        if t1_role_id:
+                            ping_parts.append(f"<@&{t1_role_id}>")
+                        if t2_role_id:
+                            ping_parts.append(f"<@&{t2_role_id}>")
+                        ping_content = " ".join(ping_parts) if ping_parts else ""
+
                         t1_squad = to_sans_serif_bold(t1['name'])
                         t2_squad = to_sans_serif_bold(t2['name'])
                         announce = discord.Embed(
@@ -220,15 +290,8 @@ class MatchCog(commands.Cog):
                             ),
                             color=discord.Color.blurple()
                         )
-                        ping_content = ""
-                        if role_settings and role_settings['participant_role_id']:
-                            ping_content = f"<@&{role_settings['participant_role_id']}> "
-                        ping_content += f"— Match #{match_id}: **{t1['name']}** vs **{t2['name']}**"
 
-                        await match_channel.send(
-                            content=ping_content,
-                            embed=announce
-                        )
+                        await match_channel.send(content=ping_content, embed=announce)
 
                         async with pool.acquire() as conn:
                             await conn.execute(
@@ -758,6 +821,183 @@ class MatchCog(commands.Cog):
         except Exception as e:
             log.error(f"❌ match-list error: {e}")
             await interaction.followup.send(embed=_error_embed(str(e)), ephemeral=True)
+
+    # ═════════════════════════════════════════════════════════════════════════
+    # /ban-district
+    # ═════════════════════════════════════════════════════════════════════════
+
+    @app_commands.command(name="ban-district", description="Ban a district for a match (Team Leader/Co-Leader only)")
+    @app_commands.describe(
+        match_id="The match to ban a district in",
+        district="District to ban",
+        tournament="Tournament name or initials (defaults to active)",
+        empirical="Hide response? (default: True=hidden)",
+    )
+    @app_commands.autocomplete(
+        match_id=match_autocomplete,
+        district=district_autocomplete,
+        tournament=tournament_name_autocomplete,
+    )
+    async def ban_district(
+        self,
+        interaction: discord.Interaction,
+        match_id: str,
+        district: str,
+        tournament: Optional[str] = None,
+        empirical: Optional[bool] = True,
+    ):
+        await interaction.response.defer(ephemeral=empirical)
+        try:
+            from bot.utils.constants import resolve_district, DISTRICT_NAMES
+            tournament_data = await (get_tournament_or_raise(tournament, interaction.guild.id) if tournament
+                                     else get_active_tournament_or_raise(interaction.guild.id))
+            tournament_id = tournament_data['id']
+
+            district_num = resolve_district(district)
+            if district_num is None:
+                return await interaction.followup.send(embed=_error_embed(f"Unknown district: '{district}'"), ephemeral=True)
+
+            pool = get_pool()
+            mid = parse_match_id(match_id)
+
+            async with pool.acquire() as conn:
+                match = await conn.fetchrow("""
+                    SELECT m.*, t1.name AS team1_name, t2.name AS team2_name,
+                           t1.role_id AS t1_role_id, t2.role_id AS t2_role_id
+                    FROM matches m
+                    JOIN teams t1 ON m.team1_id = t1.id
+                    JOIN teams t2 ON m.team2_id = t2.id
+                    WHERE m.id = $1 AND m.tournament_id = $2
+                """, mid, tournament_id)
+
+                if not match:
+                    return await interaction.followup.send(embed=_error_embed(f"Match #{mid} not found."), ephemeral=True)
+
+                if match['status'] not in ('pending', 'scheduled'):
+                    return await interaction.followup.send(
+                        embed=_error_embed("Bans can only be set for pending or scheduled matches."), ephemeral=True
+                    )
+
+                # Check user is a leader/sudo of one of the two teams
+                member_row = await conn.fetchrow("""
+                    SELECT tm.team_id, tm.role FROM team_members tm
+                    JOIN teams t ON tm.team_id = t.id
+                    WHERE tm.user_id = $1 AND t.tournament_id = $2
+                        AND tm.team_id IN ($3, $4)
+                        AND tm.role IN ('leader', 'sudo')
+                """, interaction.user.id, tournament_id, match['team1_id'], match['team2_id'])
+
+                # Also allow tournament admins to set bans
+                is_admin = await _is_admin(interaction.user.id, tournament_id)
+
+                if not member_row and not is_admin:
+                    return await interaction.followup.send(
+                        embed=_error_embed("Only team leaders/co-leaders of the teams in this match can set bans."), ephemeral=True
+                    )
+
+                # Determine which team slot to fill
+                if is_admin and not member_row:
+                    # Admin must specify — just check which team they want via the team param
+                    # For simplicity, treat as team1 if team1 not set, else team2
+                    team_id = match['team1_id'] if not match['team1_ban'] else match['team2_id']
+                else:
+                    team_id = member_row['team_id']
+
+                is_team1 = (team_id == match['team1_id'])
+                ban_col = 'team1_ban' if is_team1 else 'team2_ban'
+                team_name = match['team1_name'] if is_team1 else match['team2_name']
+
+                if match[ban_col] is not None:
+                    return await interaction.followup.send(
+                        embed=_error_embed(f"**{team_name}** has already set their ban: **{DISTRICT_NAMES[match[ban_col]]}**."),
+                        ephemeral=True
+                    )
+
+                # Set the ban
+                await conn.execute(
+                    f"UPDATE matches SET {ban_col} = $1 WHERE id = $2",
+                    district_num, mid
+                )
+
+                # Reload to check if both bans are now set
+                match = await conn.fetchrow("SELECT * FROM matches WHERE id = $1", mid)
+                
+                # Get log settings in same connection
+                log_settings = await conn.fetchrow(
+                    "SELECT admin_log_channel_id FROM tournament_settings WHERE tournament_id = $1",
+                    tournament_id
+                )
+
+            # Post admin log outside of connection
+            if log_settings and log_settings['admin_log_channel_id']:
+                log_channel = self.bot.get_channel(log_settings['admin_log_channel_id'])
+                if log_channel:
+                    banning_user_link = await fetch_player_link(self.bot, interaction.user.id, interaction.guild)
+                    log_embed = discord.Embed(
+                        title=f"🚫 District Ban: {team_name}",
+                        color=discord.Color.orange()
+                    )
+                    log_embed.add_field(name="Match ID", value=f"#{mid}", inline=True)
+                    log_embed.add_field(name="Team", value=team_name, inline=True)
+                    log_embed.add_field(name="District", value=DISTRICT_NAMES[district_num], inline=True)
+                    log_embed.add_field(name="Banned By", value=banning_user_link, inline=False)
+                    try:
+                        await log_channel.send(embed=log_embed)
+                    except Exception as e:
+                        log.warning(f"Could not post ban to admin-log: {e}")
+
+            await interaction.followup.send(
+                embed=discord.Embed(
+                    title="✅ District Banned",
+                    description=f"**{team_name}** banned **{DISTRICT_NAMES[district_num]}** for match #{mid}.",
+                    color=discord.Color.orange(),
+                ),
+                ephemeral=True,
+            )
+
+            # Check if both teams have banned — reveal if so
+            await self._try_reveal_bans(match, interaction.guild, tournament_id)
+
+        except Exception as e:
+            log.error(f"❌ ban-district error: {e}", exc_info=True)
+            await interaction.followup.send(embed=_error_embed(str(e)), ephemeral=True)
+
+    async def _try_reveal_bans(self, match: dict, guild: discord.Guild, tournament_id: int):
+        """Reveal bans in match channel if both teams have set them."""
+        if match['team1_ban'] is None or match['team2_ban'] is None:
+            return
+
+        from bot.utils.constants import DISTRICT_NAMES
+        pool = get_pool()
+
+        # Mark bans revealed and store final banned_districts
+        banned = [match['team1_ban'], match['team2_ban']]
+        async with pool.acquire() as conn:
+            await conn.execute("""
+                UPDATE matches SET banned_districts = $1, bans_revealed_at = NOW()
+                WHERE id = $2
+            """, banned, match['id'])
+
+            t1 = await conn.fetchrow("SELECT name FROM teams WHERE id = $1", match['team1_id'])
+            t2 = await conn.fetchrow("SELECT name FROM teams WHERE id = $1", match['team2_id'])
+
+        if match.get('match_channel_id'):
+            channel = self.bot.get_channel(match['match_channel_id'])
+            if channel:
+                embed = discord.Embed(
+                    title="🚫 District Bans Revealed",
+                    description=(
+                        f"Both teams have submitted their bans!\n\n"
+                        f"**{t1['name']}** banned: **{DISTRICT_NAMES[match['team1_ban']]}**\n"
+                        f"**{t2['name']}** banned: **{DISTRICT_NAMES[match['team2_ban']]}**\n\n"
+                        f"These districts will **not** count for this match."
+                    ),
+                    color=discord.Color.red(),
+                )
+                try:
+                    await channel.send(embed=embed)
+                except Exception as e:
+                    log.warning(f"Could not reveal bans: {e}")
 
 
 async def setup(bot: commands.Bot):
