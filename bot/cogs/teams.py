@@ -329,7 +329,7 @@ class TeamCog(commands.Cog):
     # /team-create
     # ═════════════════════════════════════════════════════════════════════════
     
-    @app_commands.command(name="team-create", description="Create a new team for registration (Tournament Admin only)")
+    @app_commands.command(name="team-create", description="Create a new team for registration")
     @app_commands.describe(
         name="Team name",
         leader="Team leader (Discord user)",
