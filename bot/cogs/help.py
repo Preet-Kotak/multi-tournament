@@ -39,6 +39,8 @@ SUPER_ADMIN_COMMANDS = [
     ("/tournament-add-admin",     "Assign a tournament admin"),
     ("/tournament-remove-admin",  "Remove a tournament admin"),
     ("/tournament-delete",        "Delete a tournament"),
+    ("/tournament-set-team-msg",  "Customize team channel welcome message"),
+    ("/tournament-set-match-msg", "Customize match channel announcement"),
 ]
 
 TOURNAMENT_ADMIN_COMMANDS = [
@@ -48,6 +50,7 @@ TOURNAMENT_ADMIN_COMMANDS = [
     ("/match-start",              "Start a match"),
     ("/match-end",                "End a match"),
     ("/match-delete",             "Delete a match"),
+    ("/ban-district",             "Ban a district for a match (Team Leader/Co-Leader)"),
     # Attacks
     ("/log-attack",               "Log both attacks for a district"),
     ("/edit-attack",              "Edit attack stars / percent"),
@@ -68,6 +71,9 @@ TOURNAMENT_ADMIN_COMMANDS = [
     ("/team-roster-remove",       "Remove a member from a team roster"),
     # Qualifier
     ("/qualifier-submit",         "Submit qualifier scores for a team"),
+    # Channel Customization
+    ("/tournament-set-team-msg",  "Customize team channel welcome message"),
+    ("/tournament-set-match-msg", "Customize match channel announcement"),
 ]
 
 TEAM_LEADER_COMMANDS = [
@@ -75,6 +81,7 @@ TEAM_LEADER_COMMANDS = [
     ("/team-roster-remove",       "Remove a member from your team's roster"),
     ("/view-bases",               "View your team's submitted bases"),
     ("/submit-base",              "Submit a base for your team"),
+    ("/ban-district",             "Ban a district for a match"),
 ]
 
 PARTICIPANT_COMMANDS = [
