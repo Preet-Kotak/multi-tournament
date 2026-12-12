@@ -58,16 +58,32 @@ LOG_LEVEL=INFO
 python -m bot.main
 ```
 
-## 📋 Command Categories (52 Total)
+## Optional automatic base screenshots
 
-- **Tournament Management** (11): Create, configure, manage tournaments
-- **Team Management** (10): Team registration, approval, roster
-- **Match Management** (6): Create, schedule, start, end matches
-- **Attack & Base** (9): Log attacks, submit bases, reminders
-- **Statistics** (9): District, team, player, tournament stats
-- **Qualifier** (4): Qualifier score submission and leaderboards
-- **Global Stats** (2): Cross-tournament player/team stats
-- **Timezone** (3): Set timezone, view match times
+To enable Scout View capture for `/submit-base`, set these variables in your deployment and restart the bot. Keep the partner key out of version control.
+
+```env
+HELPER_API_ENABLED=true
+HELPER_API_BASE_URL=https://your-helper-host.example
+HELPER_API_KEY=your-partner-key
+HELPER_API_POLL_INTERVAL=5
+```
+
+Use the partner API origin without `/v1`. Polling runs at most once every five seconds per request. Configure Cloudinary or a writable tournament admin-images channel so the bot can store the PNG. Automatic capture is off by default. Manual screenshots work independently.
+
+When configured, the bot creates `base_image_jobs` at startup and resumes unfinished requests when connected. It sends the layout link and submitter's Discord ID to the partner with `keep_secret` enabled to suppress the public job log. Progress appears privately. If the interaction expires or the bot restarts, the bot tries to DM the final result. Use `/base-status` to check pending captures before starting a match.
+
+## 📋 Command Categories (58 Total)
+
+- **Help** (1) — Browse commands by role
+- **Tournament Management** (13) — Set up events, assign admins and customize channel messages
+- **Team Management** (10) — Register teams, approve entries and manage rosters
+- **Match Management** (7) — Manage matches and district bans
+- **Attacks and Bases** (9) — Log attacks, submit bases and send reminders
+- **Statistics** (9) — Review district, match, team, player and tournament results
+- **Qualifiers** (4) — Submit scores and check standings
+- **Global Stats** (2) — Compare players and teams across tournaments
+- **Time Zones** (3) — Save time zones and compare local times
 
 ## 🏗️ Architecture
 

@@ -85,6 +85,22 @@ CLOUDINARY_API_KEY = os.getenv("CLOUDINARY_API_KEY")
 CLOUDINARY_API_SECRET = os.getenv("CLOUDINARY_API_SECRET")
 
 # ═════════════════════════════════════════════════════════════════════════════
+# Helper Partner API (optional automatic base screenshots)
+# ═════════════════════════════════════════════════════════════════════════════
+
+HELPER_API_ENABLED = os.getenv("HELPER_API_ENABLED", "false").strip().lower() in ("true", "1", "yes")
+HELPER_API_BASE_URL = os.getenv("HELPER_API_BASE_URL", "").strip().rstrip("/")
+HELPER_API_KEY = os.getenv("HELPER_API_KEY", "").strip()
+HELPER_API_CONFIGURED = all((HELPER_API_ENABLED, HELPER_API_BASE_URL, HELPER_API_KEY))
+if HELPER_API_ENABLED and not HELPER_API_CONFIGURED:
+    log.warning("Helper credentials missing. Manual screenshots remain available.")
+
+try:
+    HELPER_API_POLL_INTERVAL = max(5, int(os.getenv("HELPER_API_POLL_INTERVAL", "5")))
+except ValueError:
+    HELPER_API_POLL_INTERVAL = 5
+
+# ═════════════════════════════════════════════════════════════════════════════
 # Logging
 # ═════════════════════════════════════════════════════════════════════════════
 

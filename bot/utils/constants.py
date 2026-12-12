@@ -2,6 +2,7 @@
 Shared constants for tournament system.
 """
 import re
+from urllib.parse import parse_qs, urlsplit
 from typing import Optional
 
 # District number -> display name (0-8)
@@ -62,19 +63,20 @@ def resolve_district(value) -> Optional[int]:
 
 
 def get_district_from_link(link: str) -> Optional[int]:
-    """
-    Auto-detect the district number from a base link.
-
-    Base links contain URL-encoded colons (%3A). The district is the first
-    digit of the 3rd %3A-separated segment, e.g.:
-        something%3Asomething%3A5...  ->  district 5
-    Returns None if the link doesn't match the expected shape.
-    """
-    parts = re.split(r"%3A", link, flags=re.IGNORECASE)
-    if len(parts) >= 3:
-        district_str = parts[2].strip()
-        if district_str and district_str[0].isdigit():
-            n = int(district_str[0])
-            if 0 <= n <= 8:
-                return n
-    return None
+    """Accept both normal and URL-encoded Clan Capital share and deep links."""
+    try:
+        url = urlsplit(link)
+    except ValueError:
+        return None
+    if url.scheme == "clashofclans":
+        query = url.query or url.netloc
+    elif url.scheme == "https" and url.hostname == "link.clashofclans.com":
+        query = url.query
+    else:
+        return None
+    params = parse_qs(query)
+    ids = params.get("id", [])
+    if params.get("action") != ["OpenLayout"] or len(ids) != 1:
+        return None
+    match = re.fullmatch(r"TH[0-9]+:CC:([0-8]):\S+", ids[0])
+    return int(match[1]) if match else None

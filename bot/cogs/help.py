@@ -80,13 +80,13 @@ TEAM_LEADER_COMMANDS = [
     ("/team-roster-add",          "Add a member to your team's roster"),
     ("/team-roster-remove",       "Remove a member from your team's roster"),
     ("/view-bases",               "View your team's submitted bases"),
-    ("/submit-base",              "Submit a base for your team"),
+    ("/submit-base",              "Submit a layout link with an optional screenshot"),
     ("/ban-district",             "Ban a district for a match"),
 ]
 
 PARTICIPANT_COMMANDS = [
     # Bases & Matches
-    ("/submit-base",              "Submit a base for your team"),
+    ("/submit-base",              "Leaders can submit a layout link with an optional screenshot"),
     ("/match-list",               "List matches in your tournament"),
     ("/match-timezones",          "Render a timezone grid for a match"),
     # Team
