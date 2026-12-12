@@ -322,7 +322,7 @@ async def setup_schema() -> None:
         # ─────────────────────────────────────────────────────────────────────
         # Sync super admins from config
         # ─────────────────────────────────────────────────────────────────────
-        from bot.config import ADMIN_IDS
+        from bot.config import ADMIN_IDS, HELPER_API_CONFIGURED
 
         if ADMIN_IDS:
             for user_id in ADMIN_IDS:
@@ -348,7 +348,27 @@ async def setup_schema() -> None:
                 ADD COLUMN IF NOT EXISTS completed_at     TIMESTAMP;
         """)
 
+        if HELPER_API_CONFIGURED:
+            await setup_base_image_jobs(conn)
         log.info("✅ Database schema ready.")
+
+
+async def setup_base_image_jobs(conn):
+    """Only unfinished captures live here. Existing bases stay usable during replacement."""
+    await conn.execute("""
+        CREATE TABLE IF NOT EXISTS base_image_jobs (
+            request_id UUID PRIMARY KEY,
+            match_id BIGINT NOT NULL,
+            team_id BIGINT NOT NULL,
+            district SMALLINT NOT NULL CHECK (district BETWEEN 0 AND 8),
+            link TEXT NOT NULL,
+            submitted_by BIGINT NOT NULL,
+            submitted_at TIMESTAMPTZ NOT NULL,
+            job_id TEXT,
+            status TEXT NOT NULL DEFAULT 'queued',
+            UNIQUE (match_id, team_id, district)
+        )
+    """)
 
 
 # ─────────────────────────────────────────────────────────────────────────────

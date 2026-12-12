@@ -21,17 +21,21 @@ from discord.ext import commands, tasks
 from discord import app_commands
 import logging
 import io
-import asyncio
 from typing import Optional
 from datetime import datetime, timedelta
 
 import pytz
 import aiohttp
 
+from bot.config import HELPER_API_BASE_URL, HELPER_API_CONFIGURED, HELPER_API_KEY, HELPER_API_POLL_INTERVAL
+from bot.services.base_image_service import (
+    BaseImageService, SubmissionError, commit_submission, pending_captures, slot_state,
+)
+from bot.services.helper_api import HelperAPI, HelperError
+from bot.utils.base_image_ui import SubmissionView, submission_embed
 from bot.db import get_pool, is_tournament_admin, is_super_admin
 from bot.utils import get_active_tournament_or_raise
 from bot.utils.constants import DISTRICT_NAMES, get_district_from_link
-from bot.utils.discord_helpers import fetch_player_link
 from bot.utils.text_formatting import to_sans_serif_bold
 from bot.services.cloudinary_service import init_cloudinary, upload_image_to_cloudinary
 from bot.utils.cache import cached_autocomplete
@@ -168,39 +172,31 @@ async def upload_screenshot(attachment: discord.Attachment, cloudinary_enabled: 
         return None
 
 
-async def post_to_admin_images(
-    bot, guild, tournament_id: int, attachment: discord.Attachment,
-    match_id: int, team_name: str, district_name: str, submitter_id: int,
-) -> Optional[str]:
-    """
-    Post the screenshot to the tournament's admin-image channel.
-    Plain message with match/team/district/submitter info — NO embed.
-    Returns the attachment URL from the posted message (fallback storage).
-    """
+async def post_to_admin_images(bot, sub, image) -> Optional[str]:
+    """Archive manual and automatically generated screenshots in the same channel."""
     try:
-        pool = get_pool()
-        settings = await pool.fetchrow(
+        settings = await get_pool().fetchrow(
             "SELECT admin_image_channel_id FROM tournament_settings WHERE tournament_id = $1",
-            tournament_id,
+            sub['tournament_id'],
         )
         if not settings or not settings['admin_image_channel_id']:
             return None
         channel = bot.get_channel(settings['admin_image_channel_id'])
         if not channel:
             return None
-
+        generated = isinstance(image, bytes)
+        source = "Helper Bot (Scout View)" if generated else "Manual upload"
         content = (
-            f"Match #{match_id} | Team: {team_name} | District: {district_name} "
-            f"| Submitted by <@{submitter_id}>"
+            f"Match #{sub['match_id']} | Team: {sub['team_name']} | District: {DISTRICT_NAMES[sub['district']]} "
+            f"| Submitted by <@{sub['submitted_by']}> | Screenshot: {source}"
         )
-        file = await attachment.to_file()
-        msg = await channel.send(content=content, file=file)
+        file = discord.File(io.BytesIO(image), filename="scout.png") if generated else await image.to_file()
+        msg = await channel.send(content=content, file=file, allowed_mentions=discord.AllowedMentions.none())
         if msg.attachments:
             return msg.attachments[0].url
-        return None
     except Exception as e:
-        log.warning(f"Could not post to admin-images channel: {e}")
-        return None
+        log.warning("Could not post to admin-images channel: %s", e)
+    return None
 
 
 async def get_team_channel_and_role(guild, team_record):
@@ -222,120 +218,93 @@ async def get_user_team_in_match(conn, user_id: int, match, roles: tuple) -> Opt
     )
 
 
-# ─────────────────────────────────────────────────────────────────────────────
-# Confirm-replace view
-# ─────────────────────────────────────────────────────────────────────────────
-
-class ConfirmReplaceView(discord.ui.View):
-    """Ask the original submitter whether to replace an existing base."""
-
-    def __init__(self, cog, match: dict, team_id: int, district: int,
-                 link: str, screenshot_url: str, submitter_id: int):
-        super().__init__(timeout=60)
-        self.cog = cog
-        self.match = match
-        self.team_id = team_id
-        self.district = district
-        self.link = link
-        self.screenshot_url = screenshot_url
-        self.submitter_id = submitter_id
-
-    @discord.ui.button(label="Yes, Replace", style=discord.ButtonStyle.danger)
-    async def confirm(self, interaction: discord.Interaction, button: discord.ui.Button):
-        if interaction.user.id != self.submitter_id:
-            return await interaction.response.send_message("Only the original submitter can confirm.", ephemeral=True)
-        await interaction.response.defer(ephemeral=True)
-        self.stop()
-        await self.cog.save_base(interaction, self.match, self.team_id, self.district,
-                                  self.link, self.screenshot_url, replace=True)
-
-    @discord.ui.button(label="Cancel", style=discord.ButtonStyle.secondary)
-    async def cancel(self, interaction: discord.Interaction, button: discord.ui.Button):
-        if interaction.user.id != self.submitter_id:
-            return await interaction.response.send_message("Only the original submitter can cancel.", ephemeral=True)
-        self.stop()
-        await interaction.response.edit_message(content="Base submission cancelled.", embed=None, view=None)
-
-
-# ─────────────────────────────────────────────────────────────────────────────
-# Cog
-# ─────────────────────────────────────────────────────────────────────────────
-
 class BasesCog(commands.Cog):
     """Base management commands."""
 
     def __init__(self, bot: commands.Bot):
         self.bot = bot
         self.cloudinary_enabled = init_cloudinary()
+        self.responses = {}
+        self.images = None
+        if HELPER_API_CONFIGURED:
+            self.images = BaseImageService(
+                HelperAPI(HELPER_API_BASE_URL, HELPER_API_KEY),
+                HELPER_API_POLL_INTERVAL, self._store_generated, self._notify,
+            )
+            self.resume_captures.start()
         self.auto_remind_bases.start()
 
-    def cog_unload(self):
+    async def cog_unload(self):
         self.auto_remind_bases.cancel()
+        self.resume_captures.cancel()
+        if self.images:
+            await self.images.close()
 
-    # ── Shared save ───────────────────────────────────────────────────────────
+    @tasks.loop(count=1)
+    async def resume_captures(self):
+        await self.bot.wait_until_ready()
+        await self.images.resume()
 
-    async def save_base(self, interaction, match, team_id, district, link,
-                        screenshot_url, replace=False):
-        pool = get_pool()
-        async with pool.acquire() as conn:
-            if replace:
-                await conn.execute(
-                    """UPDATE bases SET link = $1, screenshot_url = $2, submitted_by = $3
-                       WHERE team_id = $4 AND match_id = $5 AND district = $6""",
-                    link, screenshot_url, interaction.user.id, team_id, match['id'], district,
-                )
-            else:
-                await conn.execute(
-                    """INSERT INTO bases (team_id, match_id, district, link, screenshot_url, submitted_by)
-                       VALUES ($1, $2, $3, $4, $5, $6)""",
-                    team_id, match['id'], district, link, screenshot_url, interaction.user.id,
-                )
-            submitted_count = await conn.fetchval(
-                "SELECT COUNT(*) FROM bases WHERE team_id = $1 AND match_id = $2",
-                team_id, match['id'],
-            )
+    async def _store_generated(self, sub, data):
+        url = None
+        if self.cloudinary_enabled:
+            try:
+                url = await upload_image_to_cloudinary(
+                    io.BytesIO(data), f"base_{sub['request_id']}", "tournament_bases")
+            except Exception:
+                log.warning("Using Discord image storage for request %s", sub['request_id'])
+        admin_url = await post_to_admin_images(self.bot, sub, data)
+        if not url and not admin_url:
+            raise HelperError("The screenshot could not be stored. Please contact an admin.")
+        return url or admin_url
 
-        action = "replaced" if replace else "submitted"
-        
-        # Check if this district is banned
-        is_banned = False
-        async with pool.acquire() as conn:
-            match_data = await conn.fetchrow(
-                "SELECT banned_districts, bans_revealed_at FROM matches WHERE id = $1",
-                match['id']
-            )
-            if match_data and match_data['banned_districts'] and district in match_data['banned_districts']:
-                is_banned = True
-        
-        title = "✅ Base Submitted"
-        description = f"Base for **{DISTRICT_NAMES[district]}** has been {action} ({submitted_count}/9)."
-        color = discord.Color.green()
-        
-        if is_banned:
-            title = "⚠️ Base Submitted (Banned District)"
-            description += f"\n\n⚠️ **This district is banned** and will not be attacked in this match."
-            color = discord.Color.orange()
-        
-        await interaction.followup.send(
-            embed=discord.Embed(
-                title=title,
-                description=description,
-                color=color,
-            ),
-            ephemeral=True,
-        )
+    def _cancel_view(self, rid, user_id):
+        async def cancel(interaction):
+            cancelled = await self.images.cancel(rid, interaction.user.id)
+            self.responses.pop(rid, None)
+            text = "Request cancelled. Saved bases are unchanged." if cancelled else "Request already closed. Check /base-status."
+            await interaction.edit_original_response(content=text, embed=None, view=None)
+        return SubmissionView(user_id, cancel=cancel)
 
-        # Log when a team completes all 9
-        if submitted_count >= 9:
-            team_name = match['team1_name'] if team_id == match['team1_id'] else match['team2_name']
-            log_embed = discord.Embed(
+    async def _notify(self, sub, state, **kwargs):
+        rid = sub['request_id']
+        terminal = state in ('saved', 'failed', 'closed')
+        interaction = self.responses.pop(rid, None) if terminal else self.responses.get(rid)
+        embed = submission_embed(sub, state, **kwargs)
+        if state == 'saved':
+            await self._log_complete(sub, kwargs['result'])
+        if interaction and not interaction.is_expired():
+            view = None
+            if not terminal:
+                view = self._cancel_view(rid, sub['submitted_by'])
+            elif state == 'failed':
+                async def retry(click):
+                    await self._submit(click, str(sub['match_id']), sub['link'], None,
+                                       sub['team_name'], sub['submitted_at'], original_team=sub['team_id'])
+                view = SubmissionView(sub['submitted_by'], retry=retry)
+            try:
+                await interaction.edit_original_response(embed=embed, view=view)
+                return
+            except discord.HTTPException:
+                log.warning("Could not edit screenshot response %s", rid)
+        # Interaction tokens are short-lived and never persisted. No public fallback.
+        if terminal:
+            try:
+                user = self.bot.get_user(sub['submitted_by']) or await self.bot.fetch_user(sub['submitted_by'])
+                await user.send(embed=embed)
+            except discord.HTTPException:
+                log.info("Could not DM screenshot result for request %s", rid)
+
+    async def _log_complete(self, sub, result):
+        if result['count'] == 9 and not result['replaced']:
+            embed = discord.Embed(
                 title="✅ All Bases Submitted",
-                description=f"Team **{team_name}** has submitted all 9 district bases for Match #{match['id']}.",
+                description=f"Team **{sub['team_name']}** has submitted all 9 district bases for Match #{sub['match_id']}.",
                 color=discord.Color.green(),
             )
-            await self._log_to_admin_channel(interaction.guild, match['tournament_id'], log_embed)
+            await self._log_to_admin_channel(sub['tournament_id'], embed)
 
-    async def _log_to_admin_channel(self, guild, tournament_id: int, embed: discord.Embed):
+    async def _log_to_admin_channel(self, tournament_id: int, embed: discord.Embed):
         try:
             pool = get_pool()
             settings = await pool.fetchrow(
@@ -353,13 +322,13 @@ class BasesCog(commands.Cog):
     # /submit-base
     # ═════════════════════════════════════════════════════════════════════════
 
-    @app_commands.command(name="submit-base", description="Submit a base for your team (Team Leader/Co-leader or Admin)")
+    @app_commands.command(name="submit-base", description="Submit a Clan Capital link with an optional screenshot")
     @app_commands.describe(
         match_id="The match to submit the base for",
-        link="The base link (district is auto-detected)",
-        screenshot="Screenshot of your base",
+        link="Clan Capital layout link (district is auto-detected)",
+        screenshot="Optional. Leave blank to capture Scout View automatically",
         team="(Admin only) Team to submit for",
-        empirical="Hide response? (default: True=hidden / False=public)",
+        empirical="Hide manual submission response? Automatic captures are always private",
     )
     @app_commands.autocomplete(match_id=pending_match_autocomplete)
     async def submit_base(
@@ -367,124 +336,115 @@ class BasesCog(commands.Cog):
         interaction: discord.Interaction,
         match_id: str,
         link: str,
-        screenshot: discord.Attachment,
+        screenshot: Optional[discord.Attachment] = None,
         team: Optional[str] = None,
         empirical: Optional[bool] = True,
     ):
-        await interaction.response.defer(ephemeral=empirical)
+        await interaction.response.defer(ephemeral=not screenshot or empirical)
+        await self._submit(interaction, match_id, link, screenshot, team, interaction.created_at)
+
+    async def _submit(self, interaction, match_id, link, screenshot, team, submitted_at,
+                      confirmed=None, original_team=None):
         try:
-            # Must be an image
-            if not screenshot.content_type or not screenshot.content_type.startswith("image/"):
-                return await interaction.followup.send(embed=_error_embed("Screenshot must be an image file."), ephemeral=True)
-
+            if screenshot and not (screenshot.content_type or "").startswith("image/"):
+                raise SubmissionError("Screenshot must be an image file.")
             link = link.strip().strip("<>")
-
-            # Auto-detect district from the link
             district = get_district_from_link(link)
             if district is None:
-                return await interaction.followup.send(
-                    embed=_error_embed("Could not detect a district from that link. Check the link and try again."),
-                    ephemeral=True,
-                )
+                raise SubmissionError("Please paste a valid Clan Capital layout link.")
+            if not screenshot and not self.images:
+                raise SubmissionError("Automatic capture is unavailable. Attach a screenshot with /submit-base.")
 
+            user_id = interaction.user.id
+            mid = parse_match_id(match_id)
             pool = get_pool()
             async with pool.acquire() as conn:
-                match = await conn.fetchrow(
-                    """SELECT m.*, t1.name AS team1_name, t2.name AS team2_name
-                       FROM matches m
-                       JOIN teams t1 ON m.team1_id = t1.id
-                       JOIN teams t2 ON m.team2_id = t2.id
-                       WHERE m.id = $1""",
-                    parse_match_id(match_id),
-                )
-                if not match:
-                    return await interaction.followup.send(embed=_error_embed(f"Match #{match_id} does not exist."), ephemeral=True)
-                if match['status'] not in ('pending', 'scheduled'):
-                    return await interaction.followup.send(
-                        embed=_error_embed("Bases can only be submitted for pending or scheduled matches."), ephemeral=True
-                    )
+                match = await conn.fetchrow("""
+                    SELECT m.* FROM matches m JOIN tournaments t ON t.id=m.tournament_id
+                    WHERE m.id=$1 AND t.server_id=$2 AND NOT t.is_deleted
+                """, mid, interaction.guild.id)
+            if not match:
+                raise SubmissionError("Match not found in this server.")
+            if match['status'] not in ('pending', 'scheduled'):
+                raise SubmissionError("Bases can only be submitted for pending or scheduled matches.")
 
-                tournament_id = match['tournament_id']
-                admin_user = await _is_admin(interaction.user.id, tournament_id)
-
-                # Resolve team: admin-specified, or user's own leader/sudo team in the match
-                if admin_user and team:
-                    team_record = await conn.fetchrow(
-                        "SELECT id, name, channel_id, role_id FROM teams WHERE name = $1 AND tournament_id = $2",
-                        team, tournament_id,
-                    )
-                    if not team_record:
-                        return await interaction.followup.send(embed=_error_embed(f"Team '{team}' not found in this tournament."), ephemeral=True)
-                    if team_record['id'] not in (match['team1_id'], match['team2_id']):
-                        return await interaction.followup.send(embed=_error_embed(f"Team **{team}** is not part of this match."), ephemeral=True)
+            tournament_id = match['tournament_id']
+            admin = await _is_admin(user_id, tournament_id)
+            async with pool.acquire() as conn:
+                if admin and team:
+                    record = await conn.fetchrow("""
+                        SELECT id, name FROM teams WHERE name=$1 AND tournament_id=$2
+                        AND id IN ($3,$4)
+                    """, team, tournament_id, match['team1_id'], match['team2_id'])
+                    if not record:
+                        raise SubmissionError("That team is not part of this match.")
                 else:
-                    team_record = await get_user_team_in_match(conn, interaction.user.id, match, ('leader', 'sudo'))
-                    if not team_record:
-                        return await interaction.followup.send(
-                            embed=_error_embed("You are not a leader or co-leader of any team in this match."), ephemeral=True
-                        )
+                    record = await get_user_team_in_match(conn, user_id, match, ('leader','sudo'))
+                    if not record:
+                        raise SubmissionError("Only leaders or co-leaders can submit for their team. Admins can specify a team.")
+                tid = record['id']
+                if original_team is not None and tid != original_team:
+                    raise SubmissionError("The team has changed. Start a new submission.")
+                snapshot = await slot_state(conn, mid, tid, district)
+                already_pending = snapshot.request_id is not None and not screenshot
+                if not already_pending and not admin and match['scheduled_time']:
+                    scheduled = match['scheduled_time'].replace(tzinfo=pytz.UTC).astimezone(IST)
+                    deadline, kind = get_submission_deadline(scheduled)
+                    if submitted_at >= deadline:
+                        count = await conn.fetchval(
+                            "SELECT COUNT(*) FROM bases WHERE team_id=$1 AND match_id=$2", tid, mid)
+                        raise SubmissionError(
+                            f"The {kind.lower()} match deadline passed on {deadline:%A, %B %d at %I:%M %p IST}. "
+                            f"{count}/9 bases submitted. Contact an admin for the remaining {9-count}.")
 
-                # Deadline check (admins bypass)
-                if not admin_user and match['scheduled_time']:
-                    now_ist = datetime.utcnow().replace(tzinfo=pytz.UTC).astimezone(IST)
-                    match_time_ist = match['scheduled_time'].replace(tzinfo=pytz.UTC).astimezone(IST)
-                    deadline_ist, deadline_type = get_submission_deadline(match_time_ist)
-                    if now_ist >= deadline_ist:
-                        submitted_count = await conn.fetchval(
-                            "SELECT COUNT(*) FROM bases WHERE team_id = $1 AND match_id = $2",
-                            team_record['id'], match['id'],
-                        )
-                        deadline_str = deadline_ist.strftime('%A, %B %d at %I:%M %p IST')
-                        return await interaction.followup.send(
-                            embed=discord.Embed(
-                                title="❌ Too Late to Submit Bases",
-                                description=(
-                                    f"The base submission deadline ({deadline_type} match) has passed.\n\n"
-                                    f"**Deadline**: {deadline_str}\n"
-                                    f"**Bases Submitted**: {submitted_count}/9\n"
-                                    f"**Missing Bases**: {9 - submitted_count}\n\n"
-                                    f"⚠️ Admins will provide bases for the missing districts.\n"
-                                    f"If urgent, contact an admin."
-                                ),
-                                color=discord.Color.red(),
-                            ),
-                            ephemeral=True,
-                        )
+            if already_pending:
+                own = snapshot.submitted_by == user_id
+                await interaction.edit_original_response(
+                    content="A capture is already pending for this district. Check /base-status or submit a screenshot to replace it.",
+                    embed=None, view=self._cancel_view(snapshot.request_id, user_id) if own else None)
+                return
 
-                # Check existing
-                existing = await conn.fetchrow(
-                    "SELECT id FROM bases WHERE team_id = $1 AND match_id = $2 AND district = $3",
-                    team_record['id'], match['id'], district,
-                )
+            sub = dict(match_id=mid, team_id=tid, team_name=record['name'], tournament_id=tournament_id,
+                       district=district, link=link, submitted_by=user_id,
+                       submitted_at=submitted_at)
+            if confirmed is not None and confirmed != snapshot:
+                raise SubmissionError("The submission changed while waiting. Check /base-status and try again.")
+            if any(snapshot) and confirmed is None:
+                async def confirm(click):
+                    await self._submit(click, match_id, link, screenshot, team, submitted_at, snapshot, tid)
+                await interaction.edit_original_response(
+                    embed=submission_embed(sub, 'confirm', detail="This district already has a submission. Replace it?"),
+                    view=SubmissionView(user_id, confirm=confirm))
+                return
 
-            # Upload to Cloudinary; fall back to the URL from admin-images post
-            screenshot_url = await upload_screenshot(screenshot, self.cloudinary_enabled)
-            admin_post_url = await post_to_admin_images(
-                self.bot, interaction.guild, tournament_id, screenshot,
-                match['id'], team_record['name'], DISTRICT_NAMES[district], interaction.user.id,
-            )
-            if not screenshot_url:
-                screenshot_url = admin_post_url or screenshot.url
-
-            if existing:
-                view = ConfirmReplaceView(self, match, team_record['id'], district, link, screenshot_url, interaction.user.id)
-                await interaction.followup.send(
-                    embed=discord.Embed(
-                        title="⚠️ Base Already Submitted",
-                        description=f"A base for **{DISTRICT_NAMES[district]}** already exists. Replace it?",
-                        color=discord.Color.orange(),
-                    ),
-                    view=view,
-                    ephemeral=True,
-                )
+            if screenshot:
+                url = await upload_screenshot(screenshot, self.cloudinary_enabled)
+                admin_url = await post_to_admin_images(self.bot, sub, screenshot)
+                result, previous = await commit_submission(sub, snapshot, url or admin_url or screenshot.url)
+                if previous and self.images:
+                    await self._notify(dict(previous, team_name=record['name']), 'closed',
+                                       detail="Replaced by a manual submission.")
+                    await self.images.cancel_remote(previous['job_id'])
+                await self._log_complete(sub, result)
+                embed = submission_embed(sub, 'saved', result=result)
+                # Manual confirmations can be public. Don't publish the uploaded layout.
+                embed.set_image(url=None)
+                await interaction.edit_original_response(embed=embed, view=None)
             else:
-                await self.save_base(interaction, match, team_record['id'], district, link, screenshot_url)
-
-        except ValueError as e:
-            await interaction.followup.send(embed=_error_embed(str(e)), ephemeral=True)
-        except Exception as e:
-            log.error(f"❌ submit-base error: {e}", exc_info=True)
-            await interaction.followup.send(embed=_error_embed(str(e)), ephemeral=True)
+                rid, _ = await commit_submission(sub, snapshot)
+                self.responses[rid] = interaction
+                try:
+                    await interaction.edit_original_response(
+                        embed=submission_embed(sub, 'queued', detail="Using Helper bot to capture a scout view image of your base"),
+                        view=self._cancel_view(rid, user_id))
+                finally:
+                    self.images.start(rid)
+        except (ValueError, SubmissionError) as exc:
+            await interaction.edit_original_response(embed=_error_embed(str(exc)), view=None)
+        except Exception:
+            log.exception("Could not submit base")
+            await interaction.edit_original_response(
+                embed=_error_embed("Could not process this submission. Check /base-status before retrying."), view=None)
 
     # ═════════════════════════════════════════════════════════════════════════
     # /view-bases
@@ -696,7 +656,7 @@ class BasesCog(commands.Cog):
             log.warning(f"Could not load {name}: {e}")
             return ImageFont.load_default()
 
-    async def _render_all_bases_status(self, tournament_name: str, matches: list, submitted_map: dict) -> io.BytesIO:
+    async def _render_all_bases_status(self, tournament_name: str, matches: list, submitted_map: dict, pending) -> io.BytesIO:
         """
         Render base submission status for all pending/scheduled matches as a PNG.
 
@@ -712,6 +672,8 @@ class BasesCog(commands.Cog):
                 submitted = submitted_map.get((tid, m['id']), set())
                 team_rows.append({
                     "match_label": f"Match #{m['id']}",
+                    "match_id": m['id'],
+                    "team_id": tid,
                     "team_name": tname,
                     "submitted": submitted,
                 })
@@ -731,7 +693,10 @@ class BasesCog(commands.Cog):
         draw = ImageDraw.Draw(image)
 
         # Title
-        draw.text((padding, padding), f"Base Submission Status — {tournament_name}", font=title_font, fill="#1e40af")
+        title = f"Base Submission Status — {tournament_name}"
+        if pending:
+            title += "   (amber = processing)"
+        draw.text((padding, padding), title, font=title_font, fill="#1e40af")
 
         # Header
         y = padding + title_h
@@ -762,6 +727,8 @@ class BasesCog(commands.Cog):
                 submitted = i in row["submitted"]
                 symbol = "●" if submitted else "○"
                 color = "#16a34a" if submitted else "#dc2626"
+                if i in pending.get((row['match_id'], row['team_id']), {}):
+                    symbol, color = "…", "#d97706"
                 bbox = draw.textbbox((0, 0), symbol, font=symbol_font)
                 text_w = bbox[2] - bbox[0]
                 draw.text((x + (district_col_w - text_w) // 2, y + 6), symbol, font=symbol_font, fill=color)
@@ -788,11 +755,13 @@ class BasesCog(commands.Cog):
             pool = get_pool()
 
             async with pool.acquire() as conn:
-                # Find the server's current tournament for admin all-matches view
+                # Resolve a specific match's tournament before showing its pending jobs.
+                mid = parse_match_id(match_id) if match_id is not None else None
                 tournament = await conn.fetchrow(
                     """SELECT id, name FROM tournaments
                        WHERE server_id = $1 AND is_deleted = FALSE
-                           AND status IN ('registration','qualifier','active','paused')
+                           AND (($2::bigint IS NULL AND status IN ('registration','qualifier','active','paused'))
+                                OR id=(SELECT tournament_id FROM matches WHERE id=$2))
                        ORDER BY CASE status
                             WHEN 'registration' THEN 1
                             WHEN 'qualifier'   THEN 2
@@ -800,10 +769,11 @@ class BasesCog(commands.Cog):
                             WHEN 'paused'      THEN 4
                         END ASC
                        LIMIT 1""",
-                    interaction.guild.id,
+                    interaction.guild.id, mid,
                 )
                 if not tournament:
-                    return await interaction.followup.send(embed=_error_embed("No active tournament in this server."), ephemeral=True)
+                    msg = "Match not found in this server." if mid is not None else "No active tournament in this server."
+                    return await interaction.followup.send(embed=_error_embed(msg), ephemeral=True)
 
                 admin_user = await _is_admin(interaction.user.id, tournament['id'])
 
@@ -831,8 +801,10 @@ class BasesCog(commands.Cog):
                             )
                             submitted_map[(tid, m['id'])] = {r['district'] for r in submitted}
 
+                    pending = await pending_captures(conn, matches)
                     try:
-                        image = await self._render_all_bases_status(tournament['name'], matches, submitted_map)
+                        image = await self._render_all_bases_status(
+                            tournament['name'], matches, submitted_map, pending)
                         file = discord.File(image, filename="all_bases_status.png")
                         return await interaction.followup.send(file=file, ephemeral=True)
                     except Exception as e:
@@ -849,8 +821,8 @@ class BasesCog(commands.Cog):
                        FROM matches m
                        JOIN teams t1 ON m.team1_id = t1.id
                        JOIN teams t2 ON m.team2_id = t2.id
-                       WHERE m.id = $1""",
-                    parse_match_id(match_id),
+                       WHERE m.id = $1 AND m.tournament_id = $2""",
+                    mid, tournament['id'],
                 )
                 if not match:
                     return await interaction.followup.send(embed=_error_embed(f"Match #{match_id} does not exist."), ephemeral=True)
@@ -865,12 +837,15 @@ class BasesCog(commands.Cog):
                     team_record = None  # admin sees both teams
 
                 # Build status lines (user's team, or both teams for admin)
+                captures = await pending_captures(conn, [match])
+
                 async def team_line(tid, tname):
                     submitted = await conn.fetch(
                         "SELECT district FROM bases WHERE team_id = $1 AND match_id = $2",
                         tid, match['id'],
                     )
                     s = {r['district'] for r in submitted}
+                    pending = captures.get((match['id'], tid), {})
                     
                     # Mark banned districts differently
                     marks_list = []
@@ -878,7 +853,13 @@ class BasesCog(commands.Cog):
                         is_banned = match['banned_districts'] and d in match['banned_districts']
                         is_submitted = d in s
                         
-                        if is_banned:
+                        if d in pending:
+                            state = "Queued" if pending[d] == "queued" else "Generating screenshot"
+                            suffix = " (replacement)" if is_submitted else ""
+                            if is_banned:
+                                suffix += " (banned)"
+                            marks_list.append(f"🔄 {DISTRICT_NAMES[d]} — {state}{suffix}")
+                        elif is_banned:
                             marks_list.append(f"🚫 {DISTRICT_NAMES[d]} (banned)")
                         elif is_submitted:
                             marks_list.append(f"✅ {DISTRICT_NAMES[d]}")
@@ -955,6 +936,7 @@ class BasesCog(commands.Cog):
             if not matches:
                 return await interaction.followup.send(embed=_error_embed("No pending or scheduled matches in this tournament."))
 
+            captures = await pending_captures(pool, matches)
             reminders_sent, all_complete = [], []
             for m in matches:
                 match_label = f"Match #{m['id']} ({m['team1_name']} vs {m['team2_name']})"
@@ -975,11 +957,15 @@ class BasesCog(commands.Cog):
                             team_id, m['id'],
                         )
 
-                    submitted_districts = {r['district'] for r in submitted}
+                    processing = captures.get((m['id'], team_id), {})
+                    submitted_districts = {r['district'] for r in submitted}.union(processing)
                     # Filter out banned districts from missing list
                     banned = set(m['banned_districts'] or [])
                     missing = [d for d in range(9) if d not in submitted_districts and d not in banned]
 
+                    if not missing and processing:
+                        reminders_sent.append(f"{match_label}: **{team_record['name']}** — processing screenshots")
+                        continue
                     if not missing:
                         all_complete.append(f"{match_label}: **{team_record['name']}** ✅")
                         continue
@@ -1117,6 +1103,7 @@ class BasesCog(commands.Cog):
                          AND m.scheduled_time IS NOT NULL"""
                 )
 
+                captures = await pending_captures(conn, matches)
                 for match in matches:
                     match_id = match['id']
 
@@ -1151,10 +1138,14 @@ class BasesCog(commands.Cog):
                             "SELECT district FROM bases WHERE team_id = $1 AND match_id = $2",
                             tid, match_id,
                         )
-                        submitted_districts = {r['district'] for r in submitted}
+                        processing = captures.get((match_id, tid), {})
+                        submitted_districts = {r['district'] for r in submitted}.union(processing)
                         banned = set(match['banned_districts'] or [])
                         missing = [d for d in range(9) if d not in submitted_districts and d not in banned]
 
+                        if not missing and processing:
+                            reminder_summary.append(f"**{tname}**: Processing screenshots")
+                            continue
                         if not missing:
                             reminder_summary.append(f"**{tname}**: ✅ All bases submitted")
                             continue

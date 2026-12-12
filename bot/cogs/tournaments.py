@@ -11,7 +11,7 @@ from discord import app_commands
 import logging
 from typing import Optional
 
-from bot.db import get_pool, is_super_admin
+from bot.db import get_pool, is_super_admin, is_tournament_admin
 from bot.utils import (
     super_admin_only,
     get_tournament_or_raise,
