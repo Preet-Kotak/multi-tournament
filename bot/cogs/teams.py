@@ -153,8 +153,6 @@ class ApproveTeamView(discord.ui.View):
                     }
                     if team_role:
                         overwrites[team_role] = discord.PermissionOverwrite(view_channel=True, send_messages=True)
-                    if participant_role:
-                        overwrites[participant_role] = discord.PermissionOverwrite(view_channel=False)
                     
                     # Give tournament admins access to team channels
                     if settings.get('admin_role_id'):

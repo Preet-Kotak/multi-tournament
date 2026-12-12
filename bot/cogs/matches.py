@@ -264,20 +264,62 @@ class MatchCog(commands.Cog):
                     raw_name = f"{t1['name']}-vs-{t2['name']}".replace(' ', '-')
                     channel_name = to_bold_serif(raw_name)[:100]
                     try:
-                        match_channel = await interaction.guild.create_text_channel(
-                            name=channel_name,
-                            category=category,
-                            reason=f"Match #{match_id}: {t1['name']} vs {t2['name']}"
-                        )
-
-                        # Get team roles and participant role for pings
+                        # Get team roles for channel permissions
+                        async with pool.acquire() as conn:
+                            t1_role_id = await conn.fetchval("SELECT role_id FROM teams WHERE id = $1", t1['id'])
+                            t2_role_id = await conn.fetchval("SELECT role_id FROM teams WHERE id = $1", t2['id'])
+                        
+                        # Set up channel permissions - only the two team roles can see/chat
+                        overwrites = {
+                            interaction.guild.default_role: discord.PermissionOverwrite(view_channel=False)
+                        }
+                        
+                        # Get participant role to explicitly deny access
                         async with pool.acquire() as conn:
                             role_settings = await conn.fetchrow(
                                 "SELECT participant_role_id FROM tournament_settings WHERE tournament_id = $1",
                                 tournament_id
                             )
-                            t1_role_id = await conn.fetchval("SELECT role_id FROM teams WHERE id = $1", t1['id'])
-                            t2_role_id = await conn.fetchval("SELECT role_id FROM teams WHERE id = $1", t2['id'])
+                        
+                        if role_settings and role_settings['participant_role_id']:
+                            participant_role = interaction.guild.get_role(role_settings['participant_role_id'])
+                            if participant_role:
+                                overwrites[participant_role] = discord.PermissionOverwrite(view_channel=False)
+                        
+                        if t1_role_id:
+                            t1_role = interaction.guild.get_role(t1_role_id)
+                            if t1_role:
+                                overwrites[t1_role] = discord.PermissionOverwrite(view_channel=True, send_messages=True)
+                        
+                        if t2_role_id:
+                            t2_role = interaction.guild.get_role(t2_role_id)
+                            if t2_role:
+                                overwrites[t2_role] = discord.PermissionOverwrite(view_channel=True, send_messages=True)
+                        
+                        # Add admin role if it exists
+                        async with pool.acquire() as conn:
+                            role_settings = await conn.fetchrow(
+                                "SELECT admin_role_id FROM tournament_settings WHERE tournament_id = $1",
+                                tournament_id
+                            )
+                        if role_settings and role_settings['admin_role_id']:
+                            admin_role = interaction.guild.get_role(role_settings['admin_role_id'])
+                            if admin_role:
+                                overwrites[admin_role] = discord.PermissionOverwrite(view_channel=True, send_messages=True, manage_messages=True)
+                        
+                        match_channel = await interaction.guild.create_text_channel(
+                            name=channel_name,
+                            category=category,
+                            reason=f"Match #{match_id}: {t1['name']} vs {t2['name']}",
+                            overwrites=overwrites
+                        )
+
+                        # Get participant role for pings
+                        async with pool.acquire() as conn:
+                            role_settings = await conn.fetchrow(
+                                "SELECT participant_role_id FROM tournament_settings WHERE tournament_id = $1",
+                                tournament_id
+                            )
 
                         # Ping both teams outside embed
                         ping_parts = []
