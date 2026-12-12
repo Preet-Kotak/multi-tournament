@@ -808,7 +808,7 @@ class TournamentCog(commands.Cog):
         tournament: Optional[str] = None,
         empirical: Optional[bool] = True
     ):
-        """Get detailed information about a tournament."""
+        """Get tournament information - shows admin names only."""
         
         await interaction.response.defer(ephemeral=True)
         
@@ -823,41 +823,32 @@ class TournamentCog(commands.Cog):
             
             tournament_id = tournament_data['id']
             
-            # Get team count
+            # Get admins
             async with pool.acquire() as conn:
-                team_count = await conn.fetchval(
-                    "SELECT COUNT(*) FROM teams WHERE tournament_id = $1",
-                    tournament_id
-                )
-                
-                admin_count = await conn.fetchval(
-                    "SELECT COUNT(*) FROM tournament_admins WHERE tournament_id = $1",
-                    tournament_id
-                )
-                
-                match_count = await conn.fetchval(
-                    "SELECT COUNT(*) FROM matches WHERE tournament_id = $1",
+                admins = await conn.fetch(
+                    "SELECT user_id FROM tournament_admins WHERE tournament_id = $1 ORDER BY user_id",
                     tournament_id
                 )
             
             embed = discord.Embed(
-                title=f"🏆 {tournament_data['name']}",
-                description=tournament_data['description'] or "No description set",
+                title=tournament_data['name'],
                 color=discord.Color.gold()
             )
             
-            embed.add_field(name="Initials", value=tournament_data['initials'], inline=True)
-            embed.add_field(name="Status", value=tournament_data['status'].capitalize(), inline=True)
-            embed.add_field(name="Server", value=interaction.guild.name, inline=True)
-            embed.add_field(name="Teams", value=str(team_count), inline=True)
-            embed.add_field(name="Admins", value=str(admin_count), inline=True)
-            embed.add_field(name="Matches", value=str(match_count), inline=True)
-            
-            if tournament_data['created_at']:
+            # Add admin names
+            if admins:
+                admin_names = []
+                for a in admins:
+                    try:
+                        user = await self.bot.fetch_user(a['user_id'])
+                        admin_names.append(f"{user.name}#{user.discriminator}")
+                    except:
+                        admin_names.append(f"<@{a['user_id']}>")
+                
                 embed.add_field(
-                    name="Created",
-                    value=tournament_data['created_at'].strftime("%Y-%m-%d %H:%M:%S"),
-                    inline=True
+                    name="👑 Admins",
+                    value="\n".join(admin_names),
+                    inline=False
                 )
             
             if not empirical:

@@ -808,7 +808,7 @@ class TeamCog(commands.Cog):
         tournament: Optional[str] = None,
         empirical: Optional[bool] = True
     ):
-        """Get detailed information about a team."""
+        """Get detailed information about a team with player names and recent matches."""
         
         await interaction.response.defer(ephemeral=empirical)
         
@@ -825,7 +825,7 @@ class TeamCog(commands.Cog):
             
             async with pool.acquire() as conn:
                 team = await conn.fetchrow(
-                    "SELECT id, name, logo_url, is_approved FROM teams WHERE name = $1 AND tournament_id = $2",
+                    "SELECT id, name, logo_url FROM teams WHERE name = $1 AND tournament_id = $2",
                     team_name, tournament_id
                 )
                 
@@ -840,23 +840,79 @@ class TeamCog(commands.Cog):
                     )
                     return
                 
-                # Get member count
-                member_count = await conn.fetchval(
-                    "SELECT COUNT(*) FROM team_members WHERE team_id = $1",
-                    team['id']
+                team_id = team['id']
+                
+                # Get all team members
+                members = await conn.fetch(
+                    "SELECT user_id FROM team_members WHERE team_id = $1 ORDER BY user_id",
+                    team_id
+                )
+                
+                # Get recent matches (up to 3, any status)
+                matches = await conn.fetch(
+                    """SELECT id, team1_id, team2_id, status, scheduled_time 
+                       FROM matches 
+                       WHERE tournament_id = $1 
+                       AND (team1_id = $2 OR team2_id = $2)
+                       AND status IN ('pending', 'scheduled', 'active', 'completed')
+                       ORDER BY id DESC 
+                       LIMIT 3""",
+                    tournament_id, team_id
                 )
             
+            # Build embed with top-left info
             embed = discord.Embed(
-                title=f"🏆 {team['name']}",
+                title=f"{tournament_data['name']} • {team['name']}",
                 color=discord.Color.gold()
             )
-            embed.add_field(name="Team ID", value=str(team['id']), inline=True)
-            embed.add_field(name="Tournament", value=tournament_data['name'], inline=True)
-            embed.add_field(name="Status", value="✅ Approved" if team['is_approved'] else "⏳ Pending", inline=True)
-            embed.add_field(name="Members", value=str(member_count), inline=True)
             
+            # Add team logo if available
             if team['logo_url']:
                 embed.set_thumbnail(url=team['logo_url'])
+            
+            # Add player names as main content
+            if members:
+                player_names = []
+                for m in members:
+                    try:
+                        user = await self.bot.fetch_user(m['user_id'])
+                        player_names.append(f"{user.name}#{user.discriminator}")
+                    except:
+                        player_names.append(f"<@{m['user_id']}>")
+                
+                embed.add_field(
+                    name="🎮 Players",
+                    value="\n".join(player_names),
+                    inline=False
+                )
+            else:
+                embed.add_field(name="🎮 Players", value="No members yet", inline=False)
+            
+            # Add recent matches if any exist
+            if matches:
+                match_info = []
+                for m in matches:
+                    opponent_id = m['team2_id'] if m['team1_id'] == team_id else m['team1_id']
+                    async with pool.acquire() as conn:
+                        opponent = await conn.fetchval(
+                            "SELECT name FROM teams WHERE id = $1",
+                            opponent_id
+                        )
+                    
+                    status_emoji = {
+                        'pending': '⏳',
+                        'scheduled': '📅',
+                        'active': '🔥',
+                        'completed': '✅'
+                    }.get(m['status'], '❓')
+                    
+                    match_info.append(f"{status_emoji} #{m['id']} vs {opponent}")
+                
+                embed.add_field(
+                    name="⚔️ Recent Matches",
+                    value="\n".join(match_info),
+                    inline=False
+                )
             
             if not empirical:
                 requester_link = await fetch_player_link(self.bot, interaction.user.id, interaction.guild)

@@ -306,12 +306,7 @@ class MatchCog(commands.Cog):
                         
                         announce = discord.Embed(
                             title=f"⚔️ {t1_squad} vs {t2_squad}",
-                            description=(
-                                f"A new match has been created!\n\n"
-                                f"**Match ID:** #{match_id}\n"
-                                f"**Tournament:** {tournament_data['name']}\n\n"
-                                f"{match_message}"
-                            ),
+                            description=match_message,
                             color=discord.Color.blurple()
                         )
 
