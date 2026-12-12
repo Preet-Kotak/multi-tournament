@@ -305,7 +305,6 @@ class MatchCog(commands.Cog):
                         match_message = match_message.replace("{match_id}", str(match_id))
                         
                         announce = discord.Embed(
-                            title=f"⚔️ {t1_squad} vs {t2_squad}",
                             description=match_message,
                             color=discord.Color.blurple()
                         )
