@@ -253,11 +253,16 @@ async def announce_team(bot, guild, tournament_id: int, team_id: int) -> bool:
     if not announce_channel:
         return False
     
-    # Build roster
+    # Build roster with usernames
     roster_text = ""
     for r in roster:
-        member = guild.get_member(r['user_id'])
-        name = member.display_name if member else f"<@{r['user_id']}>"
+        try:
+            user = await bot.fetch_user(r['user_id'])
+            name = f"{user.name}#{user.discriminator}"
+        except:
+            member = guild.get_member(r['user_id'])
+            name = member.display_name if member else f"<@{r['user_id']}>"
+        
         role_icon = "👑" if r['role'] == 'leader' else "👤"
         roster_text += f"{role_icon} {name}\n"
     
@@ -322,6 +327,171 @@ class TeamCog(commands.Cog):
     
     def __init__(self, bot: commands.Bot):
         self.bot = bot
+    
+    # ═════════════════════════════════════════════════════════════════════════
+    # /team-update-announcement
+    # ═════════════════════════════════════════════════════════════════════════
+    
+    @app_commands.command(name="team-update-announcement", description="Update team announcement in teams channel")
+    @app_commands.describe(
+        message_id="Message ID of the team announcement to update",
+        team_name="Team name (to fetch latest details)",
+        tournament="Tournament name or initials (defaults to active)",
+        empirical="Show user in response? (true=hidden, false=visible)"
+    )
+    @app_commands.autocomplete(tournament=tournament_name_autocomplete)
+    @app_commands.autocomplete(team_name=team_name_autocomplete)
+    async def team_update_announcement(
+        self,
+        interaction: discord.Interaction,
+        message_id: str,
+        team_name: str,
+        tournament: Optional[str] = None,
+        empirical: Optional[bool] = True
+    ):
+        """Update a team announcement with latest details and logo."""
+        
+        await interaction.response.defer(ephemeral=empirical)
+        
+        try:
+            # Get tournament
+            if tournament:
+                tournament_data = await get_tournament_or_raise(tournament, interaction.guild.id)
+            else:
+                tournament_data = await get_active_tournament_or_raise(interaction.guild.id)
+            
+            tournament_id = tournament_data['id']
+            
+            # Check permission: tournament admin only
+            is_admin = await is_tournament_admin(interaction.user.id, tournament_id) or await is_super_admin(interaction.user.id)
+            if not is_admin:
+                await interaction.followup.send(
+                    embed=discord.Embed(
+                        title="❌ Permission Denied",
+                        description="Only tournament admins can update announcements.",
+                        color=discord.Color.red()
+                    ),
+                    ephemeral=True
+                )
+                return
+            
+            pool = get_pool()
+            
+            async with pool.acquire() as conn:
+                team = await conn.fetchrow(
+                    "SELECT id, name, logo_url FROM teams WHERE name = $1 AND tournament_id = $2",
+                    team_name, tournament_id
+                )
+                
+                if not team:
+                    await interaction.followup.send(
+                        embed=discord.Embed(
+                            title="❌ Team Not Found",
+                            description=f"Team '{team_name}' not found.",
+                            color=discord.Color.red()
+                        ),
+                        ephemeral=True
+                    )
+                    return
+                
+                # Get team roster
+                roster = await conn.fetch(
+                    """
+                    SELECT tm.user_id, tm.role
+                    FROM team_members tm
+                    WHERE tm.team_id = $1
+                    ORDER BY tm.role DESC
+                    """,
+                    team['id']
+                )
+                
+                settings = await conn.fetchrow(
+                    "SELECT teams_channel_id FROM tournament_settings WHERE tournament_id = $1",
+                    tournament_id
+                )
+            
+            if not settings or not settings['teams_channel_id']:
+                await interaction.followup.send(
+                    embed=discord.Embed(
+                        title="❌ Error",
+                        description="Teams channel not configured for this tournament.",
+                        color=discord.Color.red()
+                    ),
+                    ephemeral=True
+                )
+                return
+            
+            # Get the message
+            teams_channel = self.bot.get_channel(settings['teams_channel_id'])
+            if not teams_channel:
+                await interaction.followup.send(
+                    embed=discord.Embed(
+                        title="❌ Error",
+                        description="Teams channel not found.",
+                        color=discord.Color.red()
+                    ),
+                    ephemeral=True
+                )
+                return
+            
+            try:
+                msg = await teams_channel.fetch_message(int(message_id))
+            except (ValueError, discord.NotFound):
+                await interaction.followup.send(
+                    embed=discord.Embed(
+                        title="❌ Message Not Found",
+                        description=f"Could not find message with ID `{message_id}` in teams channel.",
+                        color=discord.Color.red()
+                    ),
+                    ephemeral=True
+                )
+                return
+            
+            # Build updated roster
+            roster_text = ""
+            for r in roster:
+                try:
+                    user = await self.bot.fetch_user(r['user_id'])
+                    name = f"{user.name}#{user.discriminator}"
+                except:
+                    name = f"<@{r['user_id']}>"
+                
+                role_icon = "👑" if r['role'] == 'leader' else "👤"
+                roster_text += f"{role_icon} {name}\n"
+            
+            # Create updated embed
+            from bot.utils.text_formatting import to_sans_serif_bold
+            updated_embed = discord.Embed(
+                title=f"📣 Team: {to_sans_serif_bold(team['name'])}",
+                description=f"**{team['name']}** is competing in {tournament_data['name']}!",
+                color=discord.Color.green()
+            )
+            updated_embed.add_field(name="Roster", value=roster_text or "No members", inline=False)
+            if team['logo_url']:
+                updated_embed.set_image(url=team['logo_url'])
+            
+            # Edit the message
+            await msg.edit(embed=updated_embed)
+            
+            await interaction.followup.send(
+                embed=discord.Embed(
+                    title="✅ Announcement Updated",
+                    description=f"Team announcement for **{team['name']}** has been updated with latest roster and logo!",
+                    color=discord.Color.green()
+                ),
+                ephemeral=True
+            )
+            
+        except Exception as e:
+            log.error(f"❌ Error updating announcement: {e}")
+            await interaction.followup.send(
+                embed=discord.Embed(
+                    title="❌ Error",
+                    description=str(e),
+                    color=discord.Color.red()
+                ),
+                ephemeral=True
+            )
     
     # ═════════════════════════════════════════════════════════════════════════
     # /team-create
@@ -957,7 +1127,7 @@ class TeamCog(commands.Cog):
         tournament: Optional[str] = None,
         empirical: Optional[bool] = True
     ):
-        """Add a member to a team roster."""
+        """Add a member to a team roster. Only team leader or tournament admin can add."""
         
         await interaction.response.defer(ephemeral=empirical)
         
@@ -990,6 +1160,24 @@ class TeamCog(commands.Cog):
                     return
                 
                 team_id = team['id']
+                
+                # Check permissions: only team leader or tournament admin
+                is_team_leader = await conn.fetchval(
+                    "SELECT EXISTS(SELECT 1 FROM team_members WHERE team_id = $1 AND user_id = $2 AND role IN ('leader', 'sudo'))",
+                    team_id, interaction.user.id
+                )
+                is_admin = await is_tournament_admin(interaction.user.id, tournament_id) or await is_super_admin(interaction.user.id)
+                
+                if not (is_team_leader or is_admin):
+                    await interaction.followup.send(
+                        embed=discord.Embed(
+                            title="❌ Permission Denied",
+                            description=f"Only the team leader or tournament admin can add members to **{team_name}**.",
+                            color=discord.Color.red()
+                        ),
+                        ephemeral=True
+                    )
+                    return
                 
                 # Check if member already exists
                 existing = await conn.fetchval(
@@ -1064,6 +1252,30 @@ class TeamCog(commands.Cog):
             
             await interaction.followup.send(embed=embed, ephemeral=True)
             
+            # Admin log
+            async with pool.acquire() as conn:
+                log_settings = await conn.fetchrow(
+                    "SELECT admin_log_channel_id FROM tournament_settings WHERE tournament_id = $1",
+                    tournament_id
+                )
+            
+            if log_settings and log_settings['admin_log_channel_id']:
+                log_channel = self.bot.get_channel(log_settings['admin_log_channel_id'])
+                if log_channel:
+                    action_by_link = await fetch_player_link(self.bot, interaction.user.id, interaction.guild)
+                    log_embed = discord.Embed(
+                        title=f"👤 Member Added: {team_name}",
+                        color=discord.Color.blue()
+                    )
+                    log_embed.add_field(name="Team", value=team_name, inline=True)
+                    log_embed.add_field(name="Member", value=f"{user.name}#{user.discriminator}", inline=True)
+                    log_embed.add_field(name="Role", value=role.capitalize(), inline=True)
+                    log_embed.add_field(name="Added By", value=action_by_link, inline=False)
+                    try:
+                        await log_channel.send(embed=log_embed)
+                    except Exception as e:
+                        log.warning(f"Could not post to admin-log: {e}")
+            
         except Exception as e:
             log.error(f"❌ Error adding roster member: {e}")
             await interaction.followup.send(
@@ -1096,7 +1308,7 @@ class TeamCog(commands.Cog):
         tournament: Optional[str] = None,
         empirical: Optional[bool] = True
     ):
-        """Remove a member from a team roster."""
+        """Remove a member from a team roster. Only team leader or tournament admin can remove."""
         
         await interaction.response.defer(ephemeral=empirical)
         
@@ -1130,6 +1342,24 @@ class TeamCog(commands.Cog):
                 
                 team_id = team['id']
                 
+                # Check permissions: only team leader or tournament admin
+                is_team_leader = await conn.fetchval(
+                    "SELECT EXISTS(SELECT 1 FROM team_members WHERE team_id = $1 AND user_id = $2 AND role IN ('leader', 'sudo'))",
+                    team_id, interaction.user.id
+                )
+                is_admin = await is_tournament_admin(interaction.user.id, tournament_id) or await is_super_admin(interaction.user.id)
+                
+                if not (is_team_leader or is_admin):
+                    await interaction.followup.send(
+                        embed=discord.Embed(
+                            title="❌ Permission Denied",
+                            description=f"Only the team leader or tournament admin can remove members from **{team_name}**.",
+                            color=discord.Color.red()
+                        ),
+                        ephemeral=True
+                    )
+                    return
+                
                 # Remove member
                 result = await conn.execute(
                     "DELETE FROM team_members WHERE team_id = $1 AND user_id = $2",
@@ -1151,6 +1381,29 @@ class TeamCog(commands.Cog):
                 embed.add_field(name="Removed By", value=admin_link, inline=False)
             
             await interaction.followup.send(embed=embed, ephemeral=True)
+            
+            # Admin log
+            async with pool.acquire() as conn:
+                log_settings = await conn.fetchrow(
+                    "SELECT admin_log_channel_id FROM tournament_settings WHERE tournament_id = $1",
+                    tournament_id
+                )
+            
+            if log_settings and log_settings['admin_log_channel_id']:
+                log_channel = self.bot.get_channel(log_settings['admin_log_channel_id'])
+                if log_channel:
+                    action_by_link = await fetch_player_link(self.bot, interaction.user.id, interaction.guild)
+                    log_embed = discord.Embed(
+                        title=f"🗑️ Member Removed: {team_name}",
+                        color=discord.Color.orange()
+                    )
+                    log_embed.add_field(name="Team", value=team_name, inline=True)
+                    log_embed.add_field(name="Member", value=f"{user.name}#{user.discriminator}", inline=True)
+                    log_embed.add_field(name="Removed By", value=action_by_link, inline=False)
+                    try:
+                        await log_channel.send(embed=log_embed)
+                    except Exception as e:
+                        log.warning(f"Could not post to admin-log: {e}")
             
         except Exception as e:
             log.error(f"❌ Error removing roster member: {e}")
