@@ -241,7 +241,11 @@ async def announce_team(bot, guild, tournament_id: int, team_id: int) -> bool:
             SELECT tm.user_id, tm.role
             FROM team_members tm
             WHERE tm.team_id = $1
-            ORDER BY tm.role
+            ORDER BY CASE tm.role
+                WHEN 'leader' THEN 1
+                WHEN 'sudo' THEN 2
+                ELSE 3
+            END, tm.user_id ASC
             """,
             team_id
         )
@@ -253,18 +257,13 @@ async def announce_team(bot, guild, tournament_id: int, team_id: int) -> bool:
     if not announce_channel:
         return False
     
-    # Build roster with usernames
+    # Build roster with links (like admin log)
     roster_text = ""
     for r in roster:
-        try:
-            user = await bot.fetch_user(r['user_id'])
-            name = f"{user.name}#{user.discriminator}"
-        except:
-            member = guild.get_member(r['user_id'])
-            name = member.display_name if member else f"<@{r['user_id']}>"
-        
+        from bot.utils.discord_helpers import fetch_player_link
+        player_link = await fetch_player_link(bot, r['user_id'], guild)
         role_icon = "👑" if r['role'] == 'leader' else "👤"
-        roster_text += f"{role_icon} {name}\n"
+        roster_text += f"{role_icon} {player_link}\n"
     
     announce_embed = discord.Embed(
         title=f"📣 Team: {to_sans_serif_bold(team['name'])}",
@@ -394,13 +393,17 @@ class TeamCog(commands.Cog):
                     )
                     return
                 
-                # Get team roster
+                # Get team roster - sorted by role (leader first, then sudo, then member)
                 roster = await conn.fetch(
                     """
                     SELECT tm.user_id, tm.role
                     FROM team_members tm
                     WHERE tm.team_id = $1
-                    ORDER BY tm.role DESC
+                    ORDER BY CASE tm.role
+                        WHEN 'leader' THEN 1
+                        WHEN 'sudo' THEN 2
+                        ELSE 3
+                    END, tm.user_id ASC
                     """,
                     team['id']
                 )
@@ -447,17 +450,13 @@ class TeamCog(commands.Cog):
                 )
                 return
             
-            # Build updated roster
+            # Build updated roster with links (like admin log)
             roster_text = ""
             for r in roster:
-                try:
-                    user = await self.bot.fetch_user(r['user_id'])
-                    name = f"{user.name}#{user.discriminator}"
-                except:
-                    name = f"<@{r['user_id']}>"
-                
+                from bot.utils.discord_helpers import fetch_player_link
+                player_link = await fetch_player_link(self.bot, r['user_id'], interaction.guild)
                 role_icon = "👑" if r['role'] == 'leader' else "👤"
-                roster_text += f"{role_icon} {name}\n"
+                roster_text += f"{role_icon} {player_link}\n"
             
             # Create updated embed
             from bot.utils.text_formatting import to_sans_serif_bold
