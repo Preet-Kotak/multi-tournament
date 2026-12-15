@@ -348,6 +348,36 @@ async def setup_schema() -> None:
                 ADD COLUMN IF NOT EXISTS completed_at     TIMESTAMP;
         """)
 
+        # ─────────────────────────────────────────────────────────────────────
+        # command_logs — track all command usage for auditing
+        # ─────────────────────────────────────────────────────────────────────
+        await conn.execute("""
+            CREATE TABLE IF NOT EXISTS command_logs (
+                id              SERIAL PRIMARY KEY,
+                user_id         BIGINT NOT NULL,
+                username        VARCHAR(255),
+                command_name    VARCHAR(255) NOT NULL,
+                tournament_id   INTEGER,
+                guild_id        BIGINT,
+                success         BOOLEAN DEFAULT TRUE,
+                error_message   TEXT,
+                used_at         TIMESTAMP DEFAULT NOW()
+            );
+        """)
+
+        await conn.execute("""
+            CREATE INDEX IF NOT EXISTS idx_command_logs_user ON command_logs(user_id);
+        """)
+        await conn.execute("""
+            CREATE INDEX IF NOT EXISTS idx_command_logs_command ON command_logs(command_name);
+        """)
+        await conn.execute("""
+            CREATE INDEX IF NOT EXISTS idx_command_logs_tournament ON command_logs(tournament_id);
+        """)
+        await conn.execute("""
+            CREATE INDEX IF NOT EXISTS idx_command_logs_used_at ON command_logs(used_at);
+        """)
+
         log.info("✅ Database schema ready.")
 
 

@@ -129,6 +129,27 @@ class TournamentManagerBot(commands.Bot):
         )
         await self.change_presence(activity=activity)
     
+    async def on_app_command_completion(self, interaction: discord.Interaction):
+        """Log successful command executions."""
+        from bot.utils.command_logger import log_command
+        
+        try:
+            tournament_id = None
+            # Try to extract tournament_id from namespace if available
+            if hasattr(interaction, 'namespace') and hasattr(interaction.namespace, 'tournament'):
+                tournament_id = interaction.namespace.tournament
+            
+            await log_command(
+                user_id=interaction.user.id,
+                username=f"{interaction.user.name}#{interaction.user.discriminator}",
+                command_name=interaction.command.name if interaction.command else "unknown",
+                tournament_id=tournament_id,
+                guild_id=interaction.guild.id if interaction.guild else None,
+                success=True
+            )
+        except Exception as e:
+            log.warning(f"Failed to log successful command: {e}")
+    
     async def on_app_command_error(self, interaction: discord.Interaction, error: Exception):
         """
         Global error handler for slash commands.
@@ -139,6 +160,18 @@ class TournamentManagerBot(commands.Bot):
             NotTournamentAdmin,
             NoActiveTournament,
             TournamentNotFound,
+        )
+        from bot.utils.command_logger import log_command
+        
+        # Log the failed command
+        await log_command(
+            user_id=interaction.user.id,
+            username=f"{interaction.user.name}#{interaction.user.discriminator}",
+            command_name=interaction.command.name if interaction.command else "unknown",
+            tournament_id=None,
+            guild_id=interaction.guild.id if interaction.guild else None,
+            success=False,
+            error_message=str(error)[:500]  # Limit error message length
         )
         
         error_title = "Error"
